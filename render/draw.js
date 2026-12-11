@@ -427,14 +427,55 @@ function renderBackgroundHintMouse(g, x, y, width, height, rim, k) {
     g.restore()
 }
 
+// TASK-1729: the label is painted into a small canvas (debugFpsLabel) and drawn with one drawImage, and its value is
+// refreshed at most every DEBUG_FPS_REFRESH_MS (the average's latest then): a label that changed drew over the held still
+// frame at the cost of about a refresh interval per 4x-throttled frame (its text changed every few frames).
+const DEBUG_FPS_REFRESH_MS = 500
+const debugFpsLabel = {canvas: null, key: null, fps: null, at: -Infinity, text: null}
 function drawDebugFps(ctx) {
     if (!debug)
         return
 
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
+    if (debugFpsLabel.fps === null || !(now - debugFpsLabel.at < DEBUG_FPS_REFRESH_MS) || now < debugFpsLabel.at) {
+        debugFpsLabel.fps = framesPerSecond
+        debugFpsLabel.at = now
+    }
+    const fps = debugFpsLabel.fps
     const fontSize = Math.max(14 * window.devicePixelRatio, 0.025 * HEIGHT)
     const padding = 0.008 * HEIGHT
-    const text = 'FPS: ' + Math.round(framesPerSecond)
-
+    const text = debugFpsLabel.text = 'FPS: ' + Math.round(fps)
+    const color = fps >= 50 ? '#7CFC00' :
+        (fps >= 30 ? '#ffd54f' : '#ff5252')
+    if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
+        paintDebugFps(ctx, text, fontSize, padding, color)
+        return
+    }
+    const key = text + '|' + fontSize + '|' + padding + '|' + color
+    if (debugFpsLabel.key !== key) {
+        const label = debugFpsLabel.canvas ||= document.createElement('canvas')
+        const g = label.getContext('2d')
+        g.font = fontSize + 'px monospace'
+        const textWidth = g.measureText(text).width
+        const w = Math.ceil(padding * 2 + textWidth + padding * 2), h = Math.ceil(padding * 2 + fontSize + padding * 2)
+        if (label.width !== w || label.height !== h) {
+            label.width = w
+            label.height = h
+        }
+        else
+            g.clearRect(0, 0, w, h)
+        paintDebugFps(g, text, fontSize, padding, color)
+        debugFpsLabel.key = key
+    }
+    ctx.save()
+    ctx.setTransform(1, 0, 0, 1, 0, 0)
+    ctx.globalAlpha = 1
+    ctx.globalCompositeOperation = 'source-over'
+    ctx.drawImage(debugFpsLabel.canvas, 0, 0)
+    ctx.restore()
+}
+// The FPS label's box and text, as drawDebugFps drew them before TASK-1729 (box at padding, text at 2 x padding).
+function paintDebugFps(ctx, text, fontSize, padding, color) {
     ctx.save()
     ctx.font = fontSize + 'px monospace'
     ctx.textAlign = 'left'
@@ -442,8 +483,7 @@ function drawDebugFps(ctx) {
     const textWidth = ctx.measureText(text).width
     ctx.fillStyle = 'rgba(0, 0, 0, 0.65)'
     ctx.fillRect(padding, padding, textWidth + padding * 2, fontSize + padding * 2)
-    ctx.fillStyle = framesPerSecond >= 50 ? '#7CFC00' :
-        (framesPerSecond >= 30 ? '#ffd54f' : '#ff5252')
+    ctx.fillStyle = color
     ctx.fillText(text, padding * 2, padding * 2)
     ctx.restore()
 }

@@ -1198,7 +1198,7 @@
                 const recorder = beginLod.call(this, ctx, ...rest)
                 if (active && !recorder && this === grid) {
                     const screen = typeof gameEvent !== 'undefined' ? gameEvent.screen : undefined
-                    work.stillMiss = 'not-recorded:' + (!Grid.stillFrames ? 'off' : debug ? 'debug' : !screen ? 'no-screen' : screen.surfaceMoving ? 'moving' :
+                    work.stillMiss = 'not-recorded:' + (!Grid.stillFrames ? 'off' : !screen ? 'no-screen' : screen.surfaceMoving ? 'moving' :
                         screen.zoomGesture ? 'zoom' : zoomRasterTweens() ? 'tweens' : this.fadesPending?.() ? 'fades' : typeof mainCanvas === 'undefined' || ctx.canvas !== mainCanvas ? 'canvas' : 'other')
                 }
                 return recorder

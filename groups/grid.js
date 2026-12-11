@@ -696,6 +696,8 @@ class Grid extends SpritesGroup {
             this.drawInfoTexts(ctx, range)
             return
         }
+        // TASK-1729: debug's coordinate texts drawn in a row set the font and styles once (coordTextRun).
+        const run = {key: null}
         for (let i = range.i0; i < range.i1; ++i) {
             for (let j = range.j0; j < range.j1; ++j) {
                 let cell = this.arr[i][j]
@@ -704,10 +706,11 @@ class Grid extends SpritesGroup {
                 
                 if (isFogOfWar && !this.fogOfWar[i][j]) {
                     if (debug) {
-                        cell.coordText.draw(ctx)
+                        this.coordTextRun(ctx, cell.coordText, run)
                     }
                     else if (fogShowsPortalPreview(cell.building) && cell.infoText.text != '') {
                         cell.infoText.draw(ctx)
+                        run.key = null
                         cell.infoText.text = ''
                     }
                     continue;
@@ -715,15 +718,35 @@ class Grid extends SpritesGroup {
 
                 if (this.drawLogicText && cell.logicText.text != '') {
                     cell.logicText.draw(ctx)
+                    run.key = null
                 }
                 else if (debug) {
-                    cell.coordText.draw(ctx)
+                    this.coordTextRun(ctx, cell.coordText, run)
                 }
                 else if (cell.infoText.text != '') {
                     cell.infoText.draw(ctx)
+                    run.key = null
                 }
                 cell.infoText.text = ''
             }
+        }
+    }
+    // TASK-1729: a coordinate text (CoordText, no outline) right after another of the same font size and colour is only
+    // its fillText: the font, fill style, alignment and baseline its draw sets are already the context's (the same pixels).
+    // A held debug frame recorded and compared five calls a text (about 1050 a frame on a 6-player board), one now.
+    // run.key: the last text's font size and colour, null after any other drawing.
+    coordTextRun(ctx, text, run) {
+        if (text.strokeWidth || typeof CoordText !== 'function' || text.constructor !== CoordText) {
+            text.draw(ctx)
+            run.key = null
+            return
+        }
+        const key = text.fontSize + '|' + text.color
+        if (run.key === key)
+            ctx.fillText(text.text, text.pos.x, text.pos.y)
+        else {
+            text.paintSprite(ctx)
+            run.key = key
         }
     }
     // drawCellText without debug or logic texts: only infoTexts draw, and only setInfoText sets
@@ -7045,8 +7068,8 @@ class Grid extends SpritesGroup {
                 this.levelSettle = undefined
                 ++this.levelWork.settled
                 // On the lit path the frames at rest go on drawing the sectors while the zoom's quiet lasts (the rest path
-                // would build the rest snapshot's bands and draw the units live in it); so do they with debug on (no still
-                // frame holds a debug frame, stillFrameCandidate: each would draw every unit and coordinate text live).
+                // would build the rest snapshot's bands and draw the units live in it); so do they with debug on (made
+                // when no still frame held a debug frame; since TASK-1729 stillFrameCandidate records and holds them too).
                 // Elsewhere (the surface cache's path: the cache and the units, held as a still frame from the next frame)
                 // they are drawn as before at once.
                 if (kind === 'lit' || debug)
@@ -12178,8 +12201,9 @@ class Grid extends SpritesGroup {
     // recorded frame does not make: beginOverlayComposite). Its side effects (texts set and cleared, panels refreshed)
     // are those of the drawing code, which runs as before.
     stillFrameCandidate(ctx) {
-        // Logic texts (a selected unit's) are recorded calls as any other; debug draws are not held.
-        if (!Grid.stillFrames || this !== grid || debug || typeof mainCanvas === 'undefined' || ctx.canvas !== mainCanvas)
+        // Logic texts (a selected unit's) are recorded calls as any other; so are debug draws (TASK-1729: the cell
+        // coordinate texts, recorded and held as logic texts are; the FPS counter is drawn over the interface each frame).
+        if (!Grid.stillFrames || this !== grid || typeof mainCanvas === 'undefined' || ctx.canvas !== mainCanvas)
             return false
         const screen = typeof gameEvent !== 'undefined' ? gameEvent.screen : undefined
         const t = ctx.getTransform()
