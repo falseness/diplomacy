@@ -7284,8 +7284,12 @@ class Grid extends SpritesGroup {
     // seams of sky without it). (Not where the levels or the underlay are sharp enough: a raster drawn downscaled from a
     // whole canvas each frame cost ~40 ms more on a software canvas.) Without raster squares the frame is drawn exactly as
     // before. Returns the cover.
+    // TASK-1731 (Grid.zoomRasterSharpest): each square from its sharpest picture: the raster whenever the square's picture is
+    // magnified at all (past 1x, not only past LEVEL_ZOOM_RASTER_MAGNIFY) and the raster is less magnified (a tiny zoom drew
+    // squares from the underlay or a coarser level up to 1.5x blurrier than the raster beside them).
     drawZoomSquares(ctx, t, squares, src, raster, cw, ch, ox, oy) {
-        const level = t.a, k = t.a / raster.a, limit = LEVEL_ZOOM_RASTER_MAGNIFY + 1e-6
+        const level = t.a, k = t.a / raster.a
+        const limit = (Grid.zoomRasterSharpest ? 1 : LEVEL_ZOOM_RASTER_MAGNIFY) + 1e-6
         // (the raster's box at the camera now: a world point at raster device x is at t.e + k (x - raster.e))
         const b = raster.box, x0 = t.e + k * (b.x - raster.e), y0 = t.f + k * (b.y - raster.f)
         const x1 = x0 + k * b.w, y1 = y0 + k * b.h, e = raster.edge
@@ -14940,6 +14944,9 @@ Grid.levelZoomRasters = true
 // TASK-1711: a zoom frame's square whose picture would be magnified past this is drawn from the zoom raster when it is less
 // magnified (Grid.drawZoomSquares).
 const LEVEL_ZOOM_RASTER_MAGNIFY = 1.5
+// TASK-1731: a zoom frame's square whose picture is magnified at all (past 1x) is drawn from the zoom raster when it is less
+// magnified (Grid.drawZoomSquares: each square from its sharpest picture); false: as dcff3c72 (only past LEVEL_ZOOM_RASTER_MAGNIFY).
+Grid.zoomRasterSharpest = true
 // TASK-1576 EXIT (artifacts/TASK-1576/residuals.md): the lit path's builds in a gesture (zoomBuildQueue's planLitView: the
 // camera's light map, lit view, tiles and the unit sectors on them) FLAGGED OFF: on the phone capture they staged a light map the
 // frames after a low zoom (surface cache path) then finished at once (a 0.9-1 s frame) and slowed the quick settles; the surface
