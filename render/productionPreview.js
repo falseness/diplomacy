@@ -11,9 +11,15 @@ function drawProductionPreview(ctx, imageName, pos, coord, turns) {
     ctx.globalAlpha = previousAlpha
     if (!coord)
         return
-    const fontSize = CoordText.defaultFontSize, kAllProductionStrokeWidth = fontSize / 5
     // we set text here and after each draw of cell it sets to empty text
     // a bit stupid, but we dont have destructors in js so...
+    grid.setInfoText(coord, productionPreviewText(coord, turns))
+}
+
+// The production preview's turns text of the cell at coord (its own, kept: TASK-1513), set to turns.
+// TASK-1733: also drawn by itself (Grid.drawZoomTexts).
+function productionPreviewText(coord, turns) {
+    const fontSize = CoordText.defaultFontSize, kAllProductionStrokeWidth = fontSize / 5
     // TASK-1513: the cell's own production text is kept and its turns set every frame (it was a new CoordText every
     // frame), so its sprite (SpriteCache) is found again.
     const cell = grid.getCell(coord), color = cell.hexColor
@@ -22,7 +28,7 @@ function drawProductionPreview(ctx, imageName, pos, coord, turns) {
             text.coord.x !== coord.x || text.coord.y !== coord.y)
         text = cell.productionText = new CoordText(coord.x, coord.y, turns, color, fontSize, 'white', kAllProductionStrokeWidth)
     text.text = turns
-    grid.setInfoText(coord, text)
+    return text
 }
 
 function addProductionPreviewInfo(info, name, turns) {

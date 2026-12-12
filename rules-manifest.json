@@ -1,7 +1,7 @@
 {
   "format": 1,
   "algorithm": "sha256(path NUL bytes NUL ...)",
-  "rulesVersion": "a7bda1ef66f030ec266568d0a1d5612094e7bc53db99d1dd614b055eb005a812",
+  "rulesVersion": "f2ac0cb1560b5c20eadca5765ed226661f86c7608f9c42137570d5d88d051070",
   "scripts": [
     {
       "path": "options/assert.js",
@@ -140,8 +140,8 @@
     },
     {
       "path": "render/productionPreview.js",
-      "sha256": "4e61a78c5bfba8c563769e7fdbb8eaa8a65198b0f869958ff497a33914621a41",
-      "bytes": 1591
+      "sha256": "019aa1f23fe39b33580bdc5b791544d01f8210cd2171a567bcfcbd12eb63cce5",
+      "bytes": 1847
     },
     {
       "path": "render/moveTween.js",
@@ -200,8 +200,8 @@
     },
     {
       "path": "sprites/elements/rect.js",
-      "sha256": "243f5ecb59ff2fc28e5ad02e977d5a4865b5beb1481926926b5b4d9bb923811c",
-      "bytes": 31138
+      "sha256": "aa4daea9dae421961ef58e9400e90604df98ead9cad16998639915f21ae4a021",
+      "bytes": 31426
     },
     {
       "path": "sprites/elements/button.js",
@@ -310,8 +310,8 @@
     },
     {
       "path": "groups/grid.js",
-      "sha256": "42d7bd02d0e5d2aad44d227b356334745f11c6b451ad596ef7653714e4e606f8",
-      "bytes": 920681
+      "sha256": "fb422f56f3337e4d5e5e9cac459b5b234dcfeda4ecdf7ad33eecd3154de42e5c",
+      "bytes": 935432
     },
     {
       "path": "sprites/entities/hpBar.js",

@@ -400,6 +400,9 @@ class CanvasPool {
 //   per line join, cap and miter limit of the context.
 class SpriteCache {
     static enabled = true
+    // TASK-1733: true while a zoom frame draws units live (Grid.drawZoomLiveUnits): a miss is drawn directly, no sprite queued
+    // (each zoom frame is at a new scale: a sprite built for it next frame would not be drawn again).
+    static holdBuilds = false
     static MAX_BYTES = 16 * 1024 * 1024
     static MAX_SPRITE = 256
     static BUILDS_PER_FRAME = 64
@@ -553,7 +556,7 @@ class SpriteCache {
             return true
         }
         ++SpriteCache.stats.direct
-        if (!sprite && SpriteCache.queue.length < SpriteCache.BUILDS_PER_FRAME && typeof document !== 'undefined' &&
+        if (!sprite && !SpriteCache.holdBuilds && SpriteCache.queue.length < SpriteCache.BUILDS_PER_FRAME && typeof document !== 'undefined' &&
                 scale.w * scale.h * 4 <= SpriteCache.MAX_BYTES / 64) {
             if (!map) {
                 // A shape drawn at ever new phases (a moving unit under a still camera): its exact sprites start over.

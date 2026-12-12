@@ -285,7 +285,7 @@ class Grid extends SpritesGroup {
             fadesStarted: 0, fadesDone: 0, fadesDropped: 0, fadeFrames: 0, fadeSquares: 0, fadeDraws: 0,
             // TASK-1576 (Grid.zoomBuilds): zoom frames that queued builds at their held level, the builds given up for a level
             // change, zoom frame squares drawn exact (a sector of the camera's level), why a held frame queued none.
-            zoomBuildFrames: 0, zoomBuildCancels: 0, zoomExactSquares: 0, zoomBuildWhy: {}}
+            zoomBuildFrames: 0, zoomBuildCancels: 0, zoomExactSquares: 0, zoomBuildWhy: {}, zoomLiveSquares: 0, zoomLiveCells: 0}
         // TASK-1576 (Grid.zoomBuilds): the zoom gesture's held level ({level, scale, frames}: the camera's scale in the last zoom
         // frames; open once two frames in a row had it, Grid.zoomBuildOpen).
         this.zoomBuild = undefined
@@ -6992,7 +6992,7 @@ class Grid extends SpritesGroup {
         // for a zoom frame's squares (drawZoomSectors' sources). Each square's sectors from one level only, clipped to the
         // squares of that level and alpha, so no pixel is blended twice; at most LEVEL_MAX_DRAWS sectors (the squares past
         // it end their fade: drawn exact).
-        const srcs = {}
+        const srcs = {}, bare = Grid.zoomLiveUnits ? [] : null, bodies = Grid.zoomLiveUnits ? [] : null
         let draws = 0
         ctx.save()
         for (const group of groups.values()) {
@@ -7038,9 +7038,27 @@ class Grid extends SpritesGroup {
                 ctx.globalAlpha = 1 - group.a
                 this.drawStretchedSectors(ctx, t, part.squares, src, part, cw, ch, ox, oy, false, !part.whole)
                 ctx.restore()
+                if (bare)
+                    for (const {u, v} of part.squares) {
+                        const r = this.unitSquareRect(u, v, ox, oy, cw, ch)
+                        if (r)
+                            (part.whole ? bodies : bare).push(r)
+                    }
             }
         }
         ctx.restore()
+        // TASK-1733 (Grid.zoomLiveUnits): a previous picture without the units (the underlay, a partial level over it: a held
+        // square's, a zoom frame's bare one) gets them live over it, so they do not fade out and in again; one from a level
+        // (another scale's units, blended with the frame's) the unit bodies over it, as the frame draws them.
+        // (the camera at rest: sprites queued as the settled frame's, hold false)
+        if (bare?.length)
+            this.drawZoomLiveUnits(ctx, bare, false, false)
+        if (bodies?.length)
+            this.drawZoomLiveUnits(ctx, bodies, false, false, true)
+        // (and a zoom frame's fading squares' production texts over the pictures: one magnified blurs; other frames':
+        // drawSettleTexts)
+        if (bare && fading.length && st?.mode === 'zoom')
+            this.drawZoomTexts(ctx, new Set(fading.map(f => f.u + ',' + f.v)))
         if (!fades.map.size)
             this.fades = undefined
         work.fadeDraws += draws
@@ -7150,6 +7168,8 @@ class Grid extends SpritesGroup {
         else
             this.drawSurfaceCache(ctx)
         const live = [], wanted = [], overlays = [], upgrades = []
+        // TASK-1733 (Grid.zoomLiveUnits): the held squares' units and texts live over them (not counted live: levelFrameEnd).
+        const heldLive = Grid.zoomLiveUnits ? [] : null
         ctx.save()
         ctx.setTransform(1, 0, 0, 1, 0, 0)
         for (const {u, v} of lv.squares) {
@@ -7172,6 +7192,7 @@ class Grid extends SpritesGroup {
             else if (r && hold) {
                 lv.held.push({u, v})
                 lv.first.add(u + ',' + v)
+                heldLive?.push(r)
             }
             else if (r) {
                 live.push(r)
@@ -7185,7 +7206,7 @@ class Grid extends SpritesGroup {
         if (!levels)
             this.squareStates = {serial: this.drawSerial, mode: 'pan', level: units.level, squares: lv.squares, stretch: lv.stretch, held: lv.held, fading: null}
         this.litFrame = undefined
-        this.unitFrame = {kind: 'standin', live, overlays, plan: units}
+        this.unitFrame = {kind: 'standin', live: heldLive?.length ? live.concat(heldLive) : live, held: heldLive?.length || 0, overlays, plan: units}
         // TASK-1571: none built on the fill (the lit view's frames build them on its tiles).
         // TASK-1572 (Grid.litFillOverlays): but overlay sectors (units and texts on a transparent canvas: unitSectorGround gives
         // the fill's squares no other ground), so the units are not drawn live in every frame while the view is made.
@@ -7237,11 +7258,13 @@ class Grid extends SpritesGroup {
         const squares = this.levelSquares(level, cw, ch, ox, oy)
         // The camera's own level drawn as the others (at the exact offset t.e, t.f).
         const src = this.stretchSources(level, t, cw, ch, true)
+        // (TASK-1733: levelOf: the level each square covered whole is drawn from, for its magnification)
         let cover
+        const levelOf = Grid.zoomLiveUnits ? new Map() : null
         if (raster)
-            cover = this.drawZoomSquares(ctx, t, squares, src, raster, cw, ch, ox, oy)
+            cover = this.drawZoomSquares(ctx, t, squares, src, raster, cw, ch, ox, oy, levelOf)
         else {
-            cover = this.stretchCover(level, squares, src, true)
+            cover = this.stretchCover(level, squares, src, true, levelOf)
             this.drawStretchedSectors(ctx, t, squares, src, cover, cw, ch, ox, oy, true)
         }
         // TASK-1576 (Grid.zoomBuilds): a square drawn from a sector of the camera's own level (built at the held level in this
@@ -7263,6 +7286,30 @@ class Grid extends SpritesGroup {
         this.squareStates = {serial: this.drawSerial, mode: 'zoom', level, squares, stretch, held: [], fading: null}
         // TASK-1575: no fades in a zoom gesture; its squares fade in after it.
         this.fadeFrame(ctx)
+        // TASK-1733 (Grid.zoomLiveUnits): the squares not covered whole (bare ground, or a partial level over it) get their
+        // units, bars and productions live, clipped to them; where the cells are small on screen (a hexagon's radius below
+        // ZOOM_BODY_RADIUS CSS pixels) those drawn from a magnified picture (a coarser level, the raster past 1x: its small
+        // units blurred past telling, at the same place and size) their unit bodies, drawn sharp over the blurred ones (the
+        // bars and productions are there, blurred; the body goes over them as Unit.draw orders them).
+        if (Grid.zoomLiveUnits) {
+            const live = [], bodies = []
+            const small = level * basis.r < ZOOM_BODY_RADIUS * (typeof window !== 'undefined' && window.devicePixelRatio || 1)
+            for (const {u, v} of squares) {
+                const key = u + ',' + v, bare = !cover.covered.has(key)
+                const magnified = small && !bare && !exact.has(key) &&
+                    (cover.raster?.has(key) ? cover.rasterK : levelOf.has(key) ? level / levelOf.get(key) : 1) > 1 + 1e-6
+                const r = (bare || magnified) && this.unitSquareRect(u, v, ox, oy, cw, ch)
+                if (r)
+                    (bare ? live : bodies).push(r)
+            }
+            if (live.length)
+                this.drawZoomLiveUnits(ctx, live, false)
+            if (bodies.length)
+                this.drawZoomLiveUnits(ctx, bodies, false, true, true)
+            if (live.length + bodies.length)
+                this.levelCoverage.live = live.length + bodies.length
+            this.drawZoomTexts(ctx, new Set(stretch.map(({u, v}) => u + ',' + v)))
+        }
         ++this.levelWork.zoomFrames
         // The frames after the gesture: drawn on the levels until the camera's level is built (levelSettle).
         this.levelSettle = {since: performance.now(), level: null}
@@ -7287,7 +7334,9 @@ class Grid extends SpritesGroup {
     // TASK-1731 (Grid.zoomRasterSharpest): each square from its sharpest picture: the raster whenever the square's picture is
     // magnified at all (past 1x, not only past LEVEL_ZOOM_RASTER_MAGNIFY) and the raster is less magnified (a tiny zoom drew
     // squares from the underlay or a coarser level up to 1.5x blurrier than the raster beside them).
-    drawZoomSquares(ctx, t, squares, src, raster, cw, ch, ox, oy) {
+    // TASK-1733: levelOf (a Map or null): stretchCover's level of each square covered whole by a level; the cover's raster (a
+    // Set of 'u,v') and rasterK: the squares drawn from the raster and its magnification.
+    drawZoomSquares(ctx, t, squares, src, raster, cw, ch, ox, oy, levelOf = null) {
         const level = t.a, k = t.a / raster.a
         const limit = (Grid.zoomRasterSharpest ? 1 : LEVEL_ZOOM_RASTER_MAGNIFY) + 1e-6
         // (the raster's box at the camera now: a world point at raster device x is at t.e + k (x - raster.e))
@@ -7298,13 +7347,13 @@ class Grid extends SpritesGroup {
         // (no square's picture past the limit, or none more magnified than the raster: the frame as before, nothing more done)
         const most = Math.max(under, ...src.levels.map(L => level / L))
         if (most <= limit || k >= most - 1e-6) {
-            const cover = this.stretchCover(level, squares, src, true)
+            const cover = this.stretchCover(level, squares, src, true, levelOf)
             this.drawStretchedSectors(ctx, t, squares, src, cover, cw, ch, ox, oy, true)
             return cover
         }
         // Each square's picture as before: the first level of src covering it whole (stretchCover's choice), else the underlay
         // with the sectors of the first level meeting it (stretchCover's partial cover).
-        const best = new Map()
+        const best = levelOf || new Map()
         this.stretchCover(level, squares, src, false, best)
         for (const sq of squares) {
             let was = best.get(sq.u + ',' + sq.v)
@@ -7330,8 +7379,12 @@ class Grid extends SpritesGroup {
             this.drawStretchedSectors(ctx, t, rest, src, cover, cw, ch, ox, oy, !rects.length)
         if (rects.length) {
             this.drawZoomRasterSquares(ctx, raster, rects, k, x0, y0)
-            for (const {u, v} of fromRaster)
+            cover.raster = new Set()
+            cover.rasterK = k
+            for (const {u, v} of fromRaster) {
                 cover.covered.add(u + ',' + v)
+                cover.raster.add(u + ',' + v)
+            }
             this.levelWork.rasterSquares += fromRaster.length
         }
         return cover
@@ -7516,6 +7569,133 @@ class Grid extends SpritesGroup {
             entityInterface.refreshPortal(portal)
         ++this.unitSectorWork.frames
     }
+    // TASK-1733 (Grid.zoomLiveUnits): the units pass (the units drawn still, their bars, the productions) and the cell texts of
+    // the squares live (device rects) of a zoom frame or a fade's previous picture without them, in one pass clipped to them
+    // all (one clip, each cell once: the cells of the squares' ranges the pass draws on now, unitCellValues; the cells are not
+    // compared in a gesture): of those only the cells whose drawing reaches a square (the box it drew in when its values were
+    // kept, unitCellReaches, grown by UNIT_REACH_PAD device pixels; unitSectorCheck's broad box without one). Nothing when
+    // none draws there.
+    // texts false: the cell texts not drawn (a zoom frame draws them all: drawZoomTexts), only cleared as drawn. hold: no
+    // sprite of a bar or text queued for a miss (SpriteCache.holdBuilds: a zoom frame's scale is not drawn again; a frame at
+    // rest's is: its sprites built, drawn pixel-snapped as the settled frame draws them). bodies: the unit bodies only (no
+    // bars, productions or texts), not clipped (a body drawn again over its own sharp picture past the squares: the same
+    // pixels; a canvas-wide clip mask cost more than the bodies).
+    drawZoomLiveUnits(ctx, live, texts = true, hold = true, bodies = false) {
+        const t = ctx.getTransform(), h = this.arr[0].length, out = this.unitCellScratch ||= [], ranges = [], seen = new Set()
+        const reaches = Grid.unitCellReach ? this.unitCellReaches : null, kept = this.unitCellVals
+        const reach = 4 * basis.r + assets.size + basis.offset.x, pad = UNIT_REACH_PAD / t.a
+        const boxes = live.map(r => ({left: (r.x - t.e) / t.a - pad, right: (r.x + r.w - t.e) / t.a + pad,
+            top: (r.y - t.f) / t.d - pad, bottom: (r.y + r.h - t.f) / t.d + pad}))
+        for (const r of disjointDeviceRects(live)) {
+            const transform = {a: t.a, b: 0, c: 0, d: t.d, e: t.e - r.x, f: t.f - r.y}
+            const range = this.drawRange({getTransform: () => transform, canvas: {width: r.w, height: r.h}})
+            ranges.push(range)
+            for (let i = range.i0; i < range.i1; ++i)
+                for (let j = range.j0; j < range.j1; ++j) {
+                    const index = i * h + j
+                    if (seen.has(index) || !this.unitCellValues(i, j, out))
+                        continue
+                    const x = i * basis.offset.x, y = (2 * j + (i & 1)) * basis.offset.y
+                    const box = kept.has(index) && reaches?.get(index) || {x: x - reach, y: y - reach, w: 2 * reach, h: 2 * reach}
+                    if (boxes.some(b => box.x < b.right && box.x + box.w > b.left && box.y < b.bottom && box.y + box.h > b.top))
+                        seen.add(index)
+                }
+        }
+        if (!seen.size)
+            return
+        const cells = [...seen].sort((p, q) => p - q)
+        // (in a zoom frame the bars and texts drawn directly where their sprite at this scale is missing: none queued,
+        // SpriteCache.holdBuilds)
+        hold &&= typeof SpriteCache !== 'undefined' && !SpriteCache.holdBuilds
+        if (hold)
+            SpriteCache.holdBuilds = true
+        // (at a level-of-detail camera (lodTransform) as the frames at rest there draw: bodies, no bars, productions or texts;
+        // a zoom frame has lod off for its own draws)
+        const lod = this.lod
+        this.lod = lod || this.lodTransform(ctx)
+        ctx.save()
+        try {
+            if (!bodies)
+                clipToDeviceRects(ctx, live)
+            ctx.setTransform(t.a, t.b, t.c, t.d, t.e, t.f)
+            this.drawStillUnits(ctx, cells)
+            if (!bodies)
+                this.drawEntityOverlays(ctx, cells)
+            const shown = this.sectorCellTexts(ranges, live.map(r => ({left: (r.x - t.e) / t.a, right: (r.x + r.w - t.e) / t.a,
+                top: (r.y - t.f) / t.d, bottom: (r.y + r.h - t.f) / t.d})), UNIT_TEXT_PAD / t.a)
+            if (texts && shown.length && !this.lod)
+                this.drawSectorTexts(ctx, shown, 0, null)
+        } finally {
+            ctx.restore()
+            this.lod = lod
+            if (hold)
+                SpriteCache.holdBuilds = false
+        }
+        this.levelWork.zoomLiveSquares += live.length
+        this.levelWork.zoomLiveCells += cells.length
+    }
+    // TASK-1733 (Grid.zoomLiveUnits): the production turns texts (a town's unit production, a portal's next demon:
+    // productionPreviewText) reaching the squares only (textOnSquares; 'u,v' at the camera's level t.a: a zoom frame's not
+    // drawn exact, a level frame's stretched, a fade's) drawn by themselves over the frame, so a text stays sharp where its
+    // square is a scaled picture (stretched from another level, the raster, the underlay: a text magnified there blurs past
+    // reading). As the units pass draws them (fog, observed buildings); no debug texts.
+    // hold: as drawZoomLiveUnits' (a zoom frame's; false at rest: the sprites built and drawn as the settled frame's).
+    drawZoomTexts(ctx, only, hold = true) {
+        // (none at a level-of-detail camera: the frames at rest there draw no cell texts)
+        if (debug || this.lod || !only.size || this.lodTransform(ctx))
+            return
+        const t = ctx.getTransform(), ox = Math.round(t.e), oy = Math.round(t.f), range = this.drawRange(ctx)
+        let held = false
+        for (let i = range.i0; i < range.i1; ++i)
+            for (let j = range.j0; j < range.j1; ++j) {
+                const cell = this.arr[i][j], b = cell.building
+                if (b.isMapEdge || this.observedBuilding(cell))
+                    continue
+                const fogged = isFogOfWar && !this.fogOfWar[i][j]
+                let turns
+                if (b.isDemonPortal && b.nextProduction && (!fogged || fogShowsPortalPreview(b)))
+                    turns = b.nextProduction.roundsRemaining
+                else if (!fogged && b.isPreparingManufacture && b.unitProduction.notEmpty() && b.unitProduction.isUnitProduction?.())
+                    turns = b.unitProduction.turns
+                else
+                    continue
+                const text = productionPreviewText(b.coord, turns), pos = text.pos
+                if (!pos || !this.textOnSquares(text, t, ox, oy, only))
+                    continue
+                if (hold && !held && typeof SpriteCache !== 'undefined' && !SpriteCache.holdBuilds)
+                    held = SpriteCache.holdBuilds = true
+                text.draw(ctx)
+            }
+        if (held)
+            SpriteCache.holdBuilds = false
+    }
+    // TASK-1733: whether text (a CoordText) can paint on one of the squares only ('u,v' of LIT_TILE device squares from ox,
+    // oy) at transform t: its box as textMeets measures it (UNIT_TEXT_PAD device pixels round it), not its centre only (a
+    // text across a square's edge is covered in part by a fade's previous picture there).
+    textOnSquares(text, t, ox, oy, only) {
+        const pos = text.pos, fontSize = text.fontSize > 0 ? text.fontSize : 0
+        const grow = (text.strokeWidth || 0) + UNIT_TEXT_PAD / t.a
+        const hw = UNIT_TEXT_EM_WIDTH * String(text.text).length * fontSize / 2 + grow, hh = UNIT_TEXT_EM_HEIGHT * fontSize / 2 + grow
+        const u0 = Math.floor((t.a * (pos.x - hw) + t.e - ox) / LIT_TILE), u1 = Math.floor((t.a * (pos.x + hw) + t.e - ox) / LIT_TILE)
+        const v0 = Math.floor((t.d * (pos.y - hh) + t.f - oy) / LIT_TILE), v1 = Math.floor((t.d * (pos.y + hh) + t.f - oy) / LIT_TILE)
+        for (let u = u0; u <= u1; ++u)
+            for (let v = v0; v <= v1; ++v)
+                if (only.has(u + ',' + v))
+                    return true
+        return false
+    }
+    // TASK-1733 (Grid.zoomLiveUnits): a settle's frame (a level frame while the zoom settles, a frame with squares stretched,
+    // held or fading: a pan's too) gets its production texts drawn over it last (drawZoomTexts, all its squares), as the
+    // frames at rest draw them: a stretched square's text blurs, a fade's previous picture covers it (or a part of a text
+    // across its edge), a sector's (placed at the rounded offset) is up to a pixel off the frame at rest's. Not a zoom
+    // frame's (drawZoomSectors draws its own), nor a frame at rest's.
+    drawSettleTexts(ctx) {
+        const st = this.squareStates
+        if (!Grid.zoomLiveUnits || !st || st.serial !== this.drawSerial || st.mode === 'zoom' ||
+                st.mode !== 'settle' && !st.stretch.length && !st.held.length && !st.fading?.length)
+            return
+        this.drawZoomTexts(ctx, new Set(st.squares.map(({u, v}) => u + ',' + v)), false)
+    }
     // TASK-1561: a frame with the camera at rest (Grid.unitSectorsAtRest) has the unit sectors of its squares on the canvas
     // and the ring round it built between frames, so a pan starting there finds them: on the surface cache's path whole (the
     // cache under the units), on the lit tiles' as overlays (unitSectorGround: the view the pan draws is not made yet). The
@@ -7592,6 +7772,8 @@ class Grid extends SpritesGroup {
         const lv = levels ? this.levelPlan(plan, t, cw, ch, ox, oy) : null
         const hold = !!lv && this.settleHoldOn()
         const live = [], wanted = [], overlays = [], ground = [], upgrades = []
+        // TASK-1733 (Grid.zoomLiveUnits): the held squares' units and texts live over them (not counted live: levelFrameEnd).
+        const heldLive = Grid.zoomLiveUnits ? [] : null
         ctx.save()
         ctx.setTransform(1, 0, 0, 1, 0, 0)
         for (let v = Math.max(range.v0, board.v0); v <= Math.min(range.v1, board.v1); ++v) {
@@ -7613,6 +7795,7 @@ class Grid extends SpritesGroup {
                 if (r && !over && hold) {
                     lv.held.push({u, v})
                     lv.first.add(u + ',' + v)
+                    heldLive?.push(r)
                     wanted.push({u, v})
                     continue
                 }
@@ -7642,7 +7825,7 @@ class Grid extends SpritesGroup {
             this.drawLevelStretch(ctx, t, lv, cw, ch, ox, oy)
             this.drawLevelHeld(ctx, t, lv, cw, ch, ox, oy)
         }
-        this.unitFrame = {kind: 'cache', live, overlays, plan}
+        this.unitFrame = {kind: 'cache', live: heldLive?.length ? live.concat(heldLive) : live, held: heldLive?.length || 0, overlays, plan}
         this.queueUnitSectors(plan, wanted, range, board, cw, ch, ox, oy, upgrades)
         if (lv)
             this.levelFrameEnd(lv, live.length, 'cache')
@@ -7724,7 +7907,9 @@ class Grid extends SpritesGroup {
         const levels = this.levelMode() || this.aheadOn(true)
         // TASK-1565: while the camera moves (not a zoom's levels) only when its frames are heavy anyway (Grid.lastFrameCalls).
         // (TASK-1576: not a zoom gesture's build: its frames draw no square live.)
+        // (TASK-1733: not for a frame whose live squares are all held ones: the hold builds them timed, not in a burst.)
         const burst = !job.plan.zoomBuild && (!job.plan.rest || levels) && !!frame && frame.plan?.key === job.plan.key && frame.liveCost > UNIT_SECTOR_BURST_COST &&
+            frame.live.length > (frame.held || 0) &&
             (this.levelMode() || !this.aheadOn(true) || Grid.lastFrameCalls > AHEAD_BURST_FRAME_CALLS)
         const left = levels && !burst ? Grid.levelWorkLeft() : null
         // With no square stretched or live (the sectors left are upgrades onto built tiles) the lit tiles' steps keep their
@@ -8236,6 +8421,8 @@ class Grid extends SpritesGroup {
         const lv = units && levels ? this.levelPlan(units, t, cw, ch, Math.round(t.e), Math.round(t.f)) : null
         // TASK-1572 (Grid.settleHoldsLevels): a square that would be live in a settle's first frames: as the gesture drew it.
         const hold = !!lv && this.settleHoldOn()
+        // TASK-1733 (Grid.zoomLiveUnits): the held squares' units and texts live over them (not counted live: levelFrameEnd).
+        const heldLive = Grid.zoomLiveUnits ? [] : null
         // TASK-1559: the sectors drawn this frame are the cache's most recent and are not evicted before the next frame.
         this.beginSectorFrame()
         // TASK-1571 (Grid.litGroundFill): the squares without a tile the frame builds (litFrameBuilds), the others filled.
@@ -8300,6 +8487,7 @@ class Grid extends SpritesGroup {
                         else if (r && hold) {
                             lv.held.push({u, v})
                             lv.first.add(u + ',' + v)
+                            heldLive?.push(r)
                             ;(composed ||= new Set()).add(u + ',' + v)
                             continue
                         }
@@ -8343,6 +8531,7 @@ class Grid extends SpritesGroup {
                         else if (r && hold) {
                             lv.held.push({u, v})
                             lv.first.add(u + ',' + v)
+                            heldLive?.push(r)
                             ;(composed ||= new Set()).add(u + ',' + v)
                             continue
                         }
@@ -8410,6 +8599,7 @@ class Grid extends SpritesGroup {
                     else if (r && hold && !edge) {
                         lv.held.push({u, v})
                         lv.first.add(u + ',' + v)
+                        heldLive?.push(r)
                         ;(composed ||= new Set()).add(u + ',' + v)
                         continue
                     }
@@ -8476,7 +8666,7 @@ class Grid extends SpritesGroup {
         }
         // (TASK-1560: a sector drawn with the stand-in's ground is a stand-in square to the lit edges.)
         this.litFrame = {view, ox, oy, rest: false, missing: composed ? new Set([...(missing || []), ...composed]) : missing, stale,
-            units: units ? {kind: 'lit', live, overlays, plan: units} : undefined}
+            units: units ? {kind: 'lit', live: heldLive?.length ? live.concat(heldLive) : live, held: heldLive?.length || 0, overlays, plan: units} : undefined}
         if (units)
             this.queueUnitSectors(units, wanted, range, board, cw, ch, ox, oy, upgrades)
         if (lv)
@@ -11005,8 +11195,10 @@ class Grid extends SpritesGroup {
         else
             this.drawOther(ctx)
         // TASK-1575 (Grid.settleFades): the squares fading in, their previous pictures over the frame's.
-        if (!pass)
+        if (!pass) {
             this.fadeFrame(ctx)
+            this.drawSettleTexts(ctx)
+        }
         const main = ctx
         if (composite) {
             composite.endOverlays()
@@ -14947,11 +15139,24 @@ const LEVEL_ZOOM_RASTER_MAGNIFY = 1.5
 // TASK-1731: a zoom frame's square whose picture is magnified at all (past 1x) is drawn from the zoom raster when it is less
 // magnified (Grid.drawZoomSquares: each square from its sharpest picture); false: as dcff3c72 (only past LEVEL_ZOOM_RASTER_MAGNIFY).
 Grid.zoomRasterSharpest = true
+// TASK-1733: UNITS NEVER VANISH IN A ZOOM. The squares of a zoom frame no level (nor the raster) covers whole (drawn from the
+// underlay, or the underlay with a partial level: no units or texts there), a settle frame's held squares (drawLevelHeld: as the
+// gesture drew them) and a fade's previous picture without units (fadeFrame) get their units, bars, productions and cell texts
+// live over that picture (drawZoomLiveUnits; the held squares as the frame's live squares, drawLiveSectorUnits); a zoom frame's
+// production texts are drawn by themselves over its scaled squares (drawZoomTexts: a magnified text blurs past reading), a
+// settle's frames' over all their squares last, as the frames at rest draw them (drawSettleTexts); the bar and text sprites
+// missed at a zoom frame's scale are drawn directly, none queued (SpriteCache.holdBuilds). No texts at a level-of-detail
+// camera. False: as 9a39e99e (those squares showed the bare ground till built).
+Grid.zoomLiveUnits = true
 // TASK-1576 EXIT (artifacts/TASK-1576/residuals.md): the lit path's builds in a gesture (zoomBuildQueue's planLitView: the
 // camera's light map, lit view, tiles and the unit sectors on them) FLAGGED OFF: on the phone capture they staged a light map the
 // frames after a low zoom (surface cache path) then finished at once (a 0.9-1 s frame) and slowed the quick settles; the surface
 // cache path's builds stay (its settles ~30 % shorter). True: as edf8cd29.
 Grid.zoomBuildsLit = false
+// TASK-1733: a zoom frame's squares drawn from a magnified picture get their unit bodies live below this hexagon radius on
+// screen (CSS pixels, twice Grid.LOD_RADIUS): smaller units lose half their pixels to the blur of a 1.1x magnification (the
+// phone's far-out scales); larger ones keep them (no desktop scale reaches it).
+const ZOOM_BODY_RADIUS = 16
 // TASK-1576: a zoom frame draws a kept level within this share of the camera's scale before the other levels (stretchSources).
 const ZOOM_NEAR_SHARE = 0.03
 // TASK-1576: the zoom-gesture gates the builds at the held level pass (the camera's scale held two zoom frames in a row, the
