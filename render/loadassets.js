@@ -880,11 +880,12 @@ function whenGameSpritesReady(run, control = Button.pressed) {
 // settled frame, even with the game sprites cached: the entry under way ({control, since, startAt, board}) from its board's
 // start on (Retry / Next: from the old game's last frame), or null. Its board is grid after its start (gameEntryStarted;
 // a co-op map from the Worker: the first game frame's, drawGameEntryLoading); the label goes with
-// the first drawn game frame whose board has no build under way (Grid.boardBuildsPending: what visualsPerf's loadPending
-// lists), at the latest GAME_ENTRY_LABEL_MS after the click (only a safety bound: a board that never settles), and when the
-// game ends (Menu.stopGame).
+// the first drawn game frame whose visible board is complete (TASK-1736: Grid.visibleDrawComplete, the load guard's partial
+// check; the background builds, Grid.boardBuildsPending, go on without it), or whose board has no build under way, at the
+// latest GAME_ENTRY_LABEL_MS after the click (only a safety bound: a board that never completes), and when the game ends
+// (Menu.stopGame).
 let gameEntry = null
-const GAME_ENTRY_LABEL_MS = 600000
+const GAME_ENTRY_LABEL_MS = 30000
 // The last entry's times (performance.now): click, label gone and why (settled, time, board), for tests and probes.
 let gameEntryLast = null
 // Runs run() (the board's start) for a menu entry: the pressed control is shown as loading (gameSpritesWaiting: the menu
@@ -1002,6 +1003,15 @@ function holdGameFrameForLabel() {
     gameEntryLast = {since: now, startAt: now}
     return entry
 }
+// TASK-1736: the entry's label bound (performance.now(): since + GAME_ENTRY_LABEL_MS) for board's start hold
+// (Grid.holdStartFrame ends before it, so that a drawn board frame, not a held one, can end the label), read only;
+// Infinity without an entry for the board.
+function gameEntryHoldUntil(board) {
+    const entry = gameEntry
+    if (!entry || entry.startAt === undefined || entry.board && entry.board !== board && !entry.follow)
+        return Infinity
+    return entry.since + GAME_ENTRY_LABEL_MS
+}
 // drawAll: whether this frame is the label's held frame (holdGameFrameForLabel).
 function gameEntryLabelHold() {
     const entry = gameEntry
@@ -1045,6 +1055,8 @@ function drawGameEntryLoading(ctx) {
         entry.board = board
     if (entry.board !== board)
         return end('board')
+    if (board && board.visibleDrawComplete && board.visibleDrawComplete())
+        return end('complete')
     if (!(board && board.boardBuildsPending && board.boardBuildsPending()))
         return end('settled')
     if (performance.now() - entry.since >= GAME_ENTRY_LABEL_MS)

@@ -188,6 +188,9 @@ class Grid extends SpritesGroup {
         this.startMaxStepMs = 0
         this.startWorkMs = 0
         this.startEnd = undefined
+        // TASK-1736: when the start hold reached its off-screen tail (startBuildSteps' stand-in preview / cache ahead pieces,
+        // the view and its tiles built), performance.now().
+        this.startTailAt = undefined
         // By kind of piece (startBuildSteps' yields): [pieces, ms, longest ms].
         this.startPieces = {}
         // TASK-1633: the guard of the frames after a start hold (holdLoadFrame; null when over), how it ended ('done', 'camera',
@@ -4471,6 +4474,7 @@ class Grid extends SpritesGroup {
             this.standInDraws.cache = (this.standInDraws.cache || 0) + 1
         this.standInDrawn = source
         this.standInDrawnAt = performance.now()
+        this.frameStandIns = (this.frameStandIns || 0) + 1
         return source
     }
     // The preview over the world rectangle left..right x top..bottom cut to its bounds (as drawSurfaceCacheRect).
@@ -9262,6 +9266,7 @@ class Grid extends SpritesGroup {
     // solid map backing, under every tile), for squares without an exact picture this frame. visualsPerf.groundFill counts the
     // rectangles' device pixels within the board's bounds (the outline's box).
     drawGroundFill(ctx, rects) {
+        this.frameStandIns = (this.frameStandIns || 0) + 1
         if (!rects.length)
             return
         mapDepth.ensureGeometry(this)
@@ -11119,9 +11124,21 @@ class Grid extends SpritesGroup {
         // TASK-1561: a frame at rest has them built for the pan that may follow (with the state a pan frame plans them in).
         if (!pass && !scene)
             this.restUnitSectors(ctx)
-        const sectored = !pass && !scene && (this.drawCacheSectors(ctx) || this.drawLevelStandIn(ctx))
+        // TASK-1736: the stand-ins and ground fills this frame draws (visibleDrawComplete).
+        if (!pass)
+            this.frameStandIns = 0
+        let levelStandIn = false
+        const sectored = !pass && !scene && (this.drawCacheSectors(ctx) || (levelStandIn = this.drawLevelStandIn(ctx)))
+        if (levelStandIn)
+            ++this.frameStandIns
         const surface = scene || sectored || this.drawMapSurface(ctx)
         this.frameSurface = surface
+        // TASK-1736: the main board's frame, for the 'Loading…' label's end (visibleDrawComplete).
+        if (!pass) {
+            const t = ctx.getTransform()
+            this.visibleDraw = {frame: typeof Grid.frameNo === 'number' ? Grid.frameNo : undefined, t: {a: t.a, d: t.d, e: t.e, f: t.f},
+                cw: ctx.canvas.width, ch: ctx.canvas.height, surface}
+        }
         // TASK-1571: a frame that does not draw the lit view leaves no lit frame behind (an earlier one read as this frame's:
         // unitSectorTask's live squares; a frame at or below the cache's scale may now draw the lit view, drawMapSurface).
         if (!pass && surface !== 'lit')
@@ -11528,6 +11545,14 @@ class Grid extends SpritesGroup {
             return end('direct')
         if (performance.now() - job.start >= Grid.START_HOLD_MS)
             return end('time')
+        // TASK-1736: and before the 'Loading…' label's bound (render/loadassets.js gameEntryHoldUntil), so that a drawn board
+        // frame ends the label: START_LABEL_MARGIN_MS before it, or START_LABEL_TAIL_MS before it once the hold is in its
+        // off-screen tail (startTailAt: the view built, the tail's pieces run up to ~2.2 s each at 4x CPU); the frames then
+        // build the rest as after 'time'.
+        const labelBound = typeof gameEntryHoldUntil === 'function' ? gameEntryHoldUntil(this) : Infinity
+        const labelDue = () => performance.now() >= labelBound - (this.startTailAt !== undefined ? START_LABEL_TAIL_MS : START_LABEL_MARGIN_MS)
+        if (labelDue())
+            return end('label')
         const start = performance.now()
         // Pieces heavy to rasterize a frame (their raster comes at the task's end, after this time budget): doubled while
         // the frames keep their pace (START_PACE_MS since the frame before), halved when they fall behind it twice over.
@@ -11536,6 +11561,13 @@ class Grid extends SpritesGroup {
             job.allow = gap <= START_PACE_MS ? Math.min(START_MAX_RASTER, 2 * job.allow) : gap > 2 * START_PACE_MS ? Math.max(1, job.allow >> 1) : job.allow
         }
         job.last = start
+        // TASK-1736: within START_LABEL_RUSH_MS of the label's bound the held frames run START_LABEL_STEP_MS of pieces and as
+        // many heavy ones as START_MAX_RASTER (the same pieces in fewer frames: at 4x CPU a held frame's own cost, ~10 ms, took
+        // ~60% of the tile phase's frames on coop-big-8, whose view then came after the bound).
+        const rush = labelBound - start <= START_LABEL_RUSH_MS
+        if (rush)
+            job.allow = START_MAX_RASTER
+        const budget = rush ? START_LABEL_STEP_MS : START_STEP_MS
         let done, piece = 0, rasters = 0
         do {
             const begin = performance.now(), next = gridTask(() => job.steps.next())()
@@ -11551,8 +11583,11 @@ class Grid extends SpritesGroup {
             // (TASK-1615: a piece waiting for a worker, the underlay's: nothing more to do in this frame)
             if (wait || raster && ++rasters >= job.allow)
                 break
-        } while (!done && performance.now() - start + piece < START_STEP_MS)
+        } while (!done && performance.now() - start + piece < budget && !labelDue())
         this.startWorkMs += performance.now() - start
+        // (TASK-1736: due in this frame's pieces: this frame is drawn)
+        if (!done && labelDue())
+            return end('label')
         if (done) {
             atmosphericLighting.prewarmOwnedTiles()
             // TASK-1633: the frames after it guarded till the board's builds are done (holdLoadFrame).
@@ -11656,6 +11691,22 @@ class Grid extends SpritesGroup {
         this.prepareSurfaceCache()
         ++guard.held
         return true
+    }
+    // TASK-1736: whether this frame (Grid.frameNo) drew the board and its picture is whole, as the load guard's partial check
+    // (holdLoadFrame) reads it: no stand-in or ground fill drawn, and on the lit path (frameSurface 'lit') the lit view at the
+    // camera's scale with every tile on the canvas built (litTilesMissing 0) or its rest snapshot done; the surface cache and
+    // the direct draw are whole. Only reads state (the 'Loading…' label ends on it: drawGameEntryLoading).
+    visibleDrawComplete() {
+        const d = this.visibleDraw
+        if (!d || d.frame === undefined || d.frame !== Grid.frameNo || this.frameStandIns > 0 || d.surface === 'standin' ||
+                d.surface === 'fill')
+            return false
+        if (d.surface !== 'lit')
+            return true
+        const view = this.litView
+        if (!view || view.a !== d.t.a || view.d !== d.t.d)
+            return false
+        return !!(view.rest && view.rest.done === LIT_REST_BANDS) || this.litTilesMissing(view, d.t, d.cw, d.ch) === 0
     }
     // TASK-1633: the tiles on a cw x ch canvas at transform t that view has not built (litTilesUnbuilt's count).
     litTilesMissing(view, t, cw, ch) {
@@ -11846,6 +11897,7 @@ class Grid extends SpritesGroup {
         // TASK-1714 (Grid.startStandIns): the surface cache's stand-in preview (standInPreviewStep: a step a piece, heavy to
         // rasterize; its heavy pieces not held) made in the hold too: built between the first frames it was 50-615 ms tasks
         // (its grout, its lamps' overlays) right after the co-op capture's start and its first zooms (artifacts/TASK-1714).
+        this.startTailAt = performance.now()
         if (Grid.smoothBudgets && Grid.startStandIns)
             for (;;) {
                 if (view !== this.litView)
@@ -14477,6 +14529,14 @@ Grid.LOAD_GUARD_SETTLE_MS = 500
 // TASK-1633: no unit sector built while a start's builds run (Grid.queueUnitSectors, restUnitSectors).
 Grid.loadDefersSectors = true
 const START_STEP_MS = 8
+// TASK-1736: the start hold ends ('label') this long before the entry's 'Loading…' label bound (render/loadassets.js
+// gameEntryHoldUntil; the first frame after the hold takes up to ~0.8 s at 4x CPU), START_LABEL_TAIL_MS once in its
+// off-screen tail (Grid.startTailAt: a stand-in preview piece takes up to ~2.2 s at 4x).
+const START_LABEL_MARGIN_MS = 2000
+const START_LABEL_TAIL_MS = 4500
+// TASK-1736: the hold's pace this close to the label's bound (Grid.holdStartFrame: rush): pieces a frame, ms.
+const START_LABEL_RUSH_MS = 10000
+const START_LABEL_STEP_MS = 40
 // The frame pace the held frames keep (ms from one to the next: 60 Hz with a margin) and the most pieces heavy to rasterize
 // a held frame runs (Grid.holdStartFrame).
 const START_PACE_MS = 21
