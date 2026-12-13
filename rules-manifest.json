@@ -1,7 +1,7 @@
 {
   "format": 1,
   "algorithm": "sha256(path NUL bytes NUL ...)",
-  "rulesVersion": "6f2f6494d325a718e8ad680fc519e307a08e1c8ab485d00c3cb973b9f4143c92",
+  "rulesVersion": "436af27b9df35697d334ad83f5f737d13462c568829cfb94f8cde4ad9819fc4a",
   "scripts": [
     {
       "path": "options/assert.js",
@@ -520,8 +520,8 @@
     },
     {
       "path": "gameObjectSerialization.js",
-      "sha256": "c8ec635af6f710ad8acbd033bbbb49c6c645e39d406304952b14da18836b0149",
-      "bytes": 28224
+      "sha256": "2326eeb5503e7ba1d7e2f3bc15c121c5432ad554929f8f69f1b9f7e2f513f1f4",
+      "bytes": 28137
     }
   ]
 }

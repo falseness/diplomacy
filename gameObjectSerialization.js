@@ -1,9 +1,7 @@
 function removeFromArrayIfKilled(array) {
     for (let i = 0; i < array.length; ++i) {
         if (array[i].killed) {
-            console.log('removed from array if killed', array[i])
             array.splice(i--, 1)
-            continue
         }
     }
 }
