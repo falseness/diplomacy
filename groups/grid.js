@@ -449,6 +449,10 @@ class Grid extends SpritesGroup {
         // TASK-1553: frames whose stand-in squares got no sky (frameCover), and the sky drawn under them after all (coverSkyUnder).
         this.standInCovers = 0
         this.coverSkyUnders = 0
+        // TASK-1739: zoom gesture frames and level stand-in frames whose opaque underlay / stand-in got no sky or slab shadow
+        // under it (zoomFrameCover, levelStandInCover), level covers whose stand-in was not drawn after all (uncoverLevel: the
+        // frame's background drawn again whole) and covers left to the frame's end (leaked: none expected).
+        this.frameCoverWork = {zoom: 0, levelStandIn: 0, uncovered: 0, leaked: 0}
         this.surfaceCacheAdopted = null
         this.surfaceCacheAdoptedFrom = undefined
         // TASK-1519: the board whose surface cache build (or split or patch) under way this board finishes between its frames
@@ -7109,7 +7113,21 @@ class Grid extends SpritesGroup {
     // Returns whether it drew the surface and units (Grid.draw then draws the live squares' units: unitFrame).
     // On the surface cache's path with no cache yet (a new game's first build), its stand-in preview likewise.
     // TASK-1562: a pan there (no cache yet) too, as a pan on the lit tiles draws its missing tiles' stand-in from sectors.
+    // TASK-1739: a frame frameCover left without the sky under the stand-in (levelCover) that draws no stand-in here keeps the
+    // cover for drawLitView's whole stand-in (drawMapSurface: the same picture, else it gets the sky first: levelCoverFits).
     drawLevelStandIn(ctx) {
+        return this.drawLevelStandInFrame(ctx)
+    }
+    // TASK-1739: whether drawLevelStandIn draws a level frame on a stand-in, and which: null, else {levels, viewPending,
+    // standIn} ('standin': drawStandIn, true: the surface cache, 'fill': the ground fill). One made by frameCover for this frame
+    // (levelChoice: the same context and transform) is taken (once), so its checks run once a frame as before.
+    levelStandInChoice(ctx) {
+        const kept = this.levelChoice
+        this.levelChoice = undefined
+        const t = ctx.getTransform()
+        if (kept && kept.ctx === ctx && kept.t.a === t.a && kept.t.d === t.d && kept.t.e === t.e && kept.t.f === t.f &&
+                kept.t.b === t.b && kept.t.c === t.c)
+            return kept.choice
         const screen = typeof gameEvent !== 'undefined' ? gameEvent.screen : undefined
         const levels = this.levelMode(ctx)
         // TASK-1572 (Grid.litFillOverlays): at or below the cache's scale without a cache to draw (none, or one not matching the
@@ -7124,13 +7142,12 @@ class Grid extends SpritesGroup {
         const pan = !levels && this.levelsOn() && ctx.canvas === mainCanvas && !!screen?.surfaceMoving && !screen.zoomGesture &&
             !screen.surfaceZooming && this.canUseSurfaceCache() && (!this.surfaceCache || litFill)
         if (!levels && !pan)
-            return false
-        const t = ctx.getTransform()
+            return null
         let standIn, viewPending = false
         if (this.canUseSurfaceCache() && !litFill) {
             // TASK-1571 (Grid.standInsInGesture): the preview only in a zoom gesture.
             if (this.surfaceCache || !this.standInPreviewFits() || Grid.standInsInGesture && !Grid.zoomGestureNow())
-                return false
+                return null
             standIn = 'standin'
         }
         else {
@@ -7139,14 +7156,20 @@ class Grid extends SpritesGroup {
             if (plan === undefined || plan && (plan.t.a !== t.a || plan.t.d !== t.d || plan.t.e !== t.e || plan.t.f !== t.f))
                 plan = this.litPlan = this.planLitView(ctx)
             if (!plan || !plan.cache && !plan.fill)
-                return false
+                return null
             // TASK-1571 (Grid.litGroundFill): no stand-in: the ground fill under the squares (plan.fill), the sectors of the
             // camera's level on an exact ground or stretched over it, else the units live over the fill.
             // TASK-1652 (Grid.litStandIns): the stand-in where there is one, the fill only without (no square is built here).
             standIn = plan.fill ? this.standInSource(true) ? 'standin' : 'fill' : this.litStandIn(ctx) || !!this.standInSource(true) && 'standin'
         }
-        if (!standIn)
+        return standIn ? {levels, viewPending, standIn} : null
+    }
+    drawLevelStandInFrame(ctx) {
+        const choice = this.levelStandInChoice(ctx)
+        if (!choice)
             return false
+        const {levels, viewPending, standIn} = choice
+        const t = ctx.getTransform()
         // Kind 'standin': the units drawn as the frame drawing the stand-in draws them (drawStillUnits + drawEntityOverlays).
         // TASK-1562: on the lit path (the view of the camera's level pending) kind 'lit' on the stand-in's ground: the sectors
         // the lit frames build for their squares without a tile (drawLitView's stand-in squares: the same token, ground and
@@ -7165,12 +7188,19 @@ class Grid extends SpritesGroup {
         const lv = this.levelPlan(units, t, cw, ch, ox, oy)
         const hold = levels && this.settleHoldOn()
         // The stand-in under every square (the sectors are opaque where the board is).
+        // TASK-1739: frameCover's cells left without the sky for this stand-in (levelCover) get it first when the stand-in
+        // drawn is another (uncoverLevel), after when none is drawn (nothing drawn over them yet).
+        this.levelCoverFits(ctx, standIn === 'standin' ? this.standInSource(viewPending) : standIn === true ? 'surface' : 'fill')
+        let drawn
         if (fill)
-            this.drawGroundFill(ctx, [{x: 0, y: 0, w: cw, h: ch}])
+            drawn = (this.drawGroundFill(ctx, [{x: 0, y: 0, w: cw, h: ch}]), !!mapDepth.outline)
         else if (standIn === 'standin')
-            this.drawStandIn(ctx, viewPending)
+            drawn = this.drawStandIn(ctx, viewPending)
         else
-            this.drawSurfaceCache(ctx)
+            drawn = this.drawSurfaceCache(ctx)
+        if (!drawn)
+            this.uncoverLevel(ctx)
+        this.levelCover = undefined
         const live = [], wanted = [], overlays = [], upgrades = []
         // TASK-1733 (Grid.zoomLiveUnits): the held squares' units and texts live over them (not counted live: levelFrameEnd).
         const heldLive = Grid.zoomLiveUnits ? [] : null
@@ -7245,12 +7275,6 @@ class Grid extends SpritesGroup {
         const raster = this.zoomRaster?.levels && Grid.levelZoomRasters && this.zoomRaster.canvas.width === cw &&
             this.zoomRaster.canvas.height === ch && this.zoomRaster.epoch === this.unitGroundEpoch ? this.zoomRaster : undefined
         this.zoomRaster = raster
-        if (!atmosphericBackground.opaqueOver(ctx))
-            ctx.clearRect(canvas.offset.x, canvas.offset.y, width, height)
-        atmosphericBackground.draw(ctx)
-        drawBackgroundHints(ctx)
-        this.coverOpen = undefined
-        this.drawSlabShadow(ctx)
         // (The cells are not compared in the gesture: its frames show the sectors as they were, as the zoom raster showed
         // the frame before it; the frames after it compare them.)
         this.lod = false
@@ -7265,8 +7289,26 @@ class Grid extends SpritesGroup {
         // (TASK-1733: levelOf: the level each square covered whole is drawn from, for its magnification)
         let cover
         const levelOf = Grid.zoomLiveUnits ? new Map() : null
+        // TASK-1739 (Grid.standInFrameCover): the squares' plan first, then the sky and the slab shadow only where the underlay
+        // it draws first (whole, else under its stretched squares) leaves the canvas open (zoomFrameCover).
+        const plan = raster ? this.planZoomSquares(t, squares, src, raster, cw, ch, ox, oy, levelOf) : null
+        const whole = !plan || plan.simple || !plan.rects.length
+        const zc = this.zoomFrameCover(ctx, t, cw, ch, whole,
+            whole ? [] : plan.rest.map(({u, v}) => this.unitSquareRect(u, v, ox, oy, cw, ch)).filter(Boolean))
+        if (!atmosphericBackground.opaqueOver(ctx))
+            ctx.clearRect(canvas.offset.x, canvas.offset.y, width, height)
+        if (!zc) {
+            atmosphericBackground.draw(ctx)
+            drawBackgroundHints(ctx)
+        }
+        else
+            drawCoverSky(ctx, zc.open)
+        this.coverOpen = zc ? zc.open : undefined
+        this.coverSky = null
+        this.coverBands = !!zc
+        this.drawSlabShadow(ctx)
         if (raster)
-            cover = this.drawZoomSquares(ctx, t, squares, src, raster, cw, ch, ox, oy, levelOf)
+            cover = this.drawZoomSquares(ctx, t, squares, src, raster, cw, ch, ox, oy, levelOf, plan)
         else {
             cover = this.stretchCover(level, squares, src, true, levelOf)
             this.drawStretchedSectors(ctx, t, squares, src, cover, cw, ch, ox, oy, true)
@@ -7340,7 +7382,35 @@ class Grid extends SpritesGroup {
     // squares from the underlay or a coarser level up to 1.5x blurrier than the raster beside them).
     // TASK-1733: levelOf (a Map or null): stretchCover's level of each square covered whole by a level; the cover's raster (a
     // Set of 'u,v') and rasterK: the squares drawn from the raster and its magnification.
-    drawZoomSquares(ctx, t, squares, src, raster, cw, ch, ox, oy, levelOf = null) {
+    // TASK-1739: plan, the frame's planZoomSquares (made before the sky: zoomFrameCover).
+    drawZoomSquares(ctx, t, squares, src, raster, cw, ch, ox, oy, levelOf = null, plan = null) {
+        plan ||= this.planZoomSquares(t, squares, src, raster, cw, ch, ox, oy, levelOf)
+        if (plan.simple) {
+            const cover = this.stretchCover(t.a, squares, src, true, levelOf)
+            this.drawStretchedSectors(ctx, t, squares, src, cover, cw, ch, ox, oy, true)
+            return cover
+        }
+        const {fromRaster, rects, rest, k, x0, y0} = plan
+        // (unclipped without raster squares: as before)
+        const cover = this.stretchCover(t.a, rest, src, true)
+        if (rest.length)
+            this.drawStretchedSectors(ctx, t, rest, src, cover, cw, ch, ox, oy, !rects.length)
+        if (rects.length) {
+            this.drawZoomRasterSquares(ctx, raster, rects, k, x0, y0)
+            cover.raster = new Set()
+            cover.rasterK = k
+            for (const {u, v} of fromRaster) {
+                cover.covered.add(u + ',' + v)
+                cover.raster.add(u + ',' + v)
+            }
+            this.levelWork.rasterSquares += fromRaster.length
+        }
+        return cover
+    }
+    // TASK-1739: drawZoomSquares' choice: {simple: true} (the frame as before: every square stretched over the whole underlay),
+    // else {fromRaster, rects: the squares drawn from the raster and their device rectangles, rest: the others (stretched,
+    // the underlay under them), k, x0, y0: the raster's magnification and box corner}. levelOf as drawZoomSquares'.
+    planZoomSquares(t, squares, src, raster, cw, ch, ox, oy, levelOf = null) {
         const level = t.a, k = t.a / raster.a
         const limit = (Grid.zoomRasterSharpest ? 1 : LEVEL_ZOOM_RASTER_MAGNIFY) + 1e-6
         // (the raster's box at the camera now: a world point at raster device x is at t.e + k (x - raster.e))
@@ -7350,11 +7420,8 @@ class Grid extends SpritesGroup {
         const under = this.zoomUnderlayMagnification(level)
         // (no square's picture past the limit, or none more magnified than the raster: the frame as before, nothing more done)
         const most = Math.max(under, ...src.levels.map(L => level / L))
-        if (most <= limit || k >= most - 1e-6) {
-            const cover = this.stretchCover(level, squares, src, true, levelOf)
-            this.drawStretchedSectors(ctx, t, squares, src, cover, cw, ch, ox, oy, true)
-            return cover
-        }
+        if (most <= limit || k >= most - 1e-6)
+            return {simple: true}
         // Each square's picture as before: the first level of src covering it whole (stretchCover's choice), else the underlay
         // with the sectors of the first level meeting it (stretchCover's partial cover).
         const best = levelOf || new Map()
@@ -7377,21 +7444,7 @@ class Grid extends SpritesGroup {
             else
                 rest.push(sq)
         }
-        // (unclipped without raster squares: as before)
-        const cover = this.stretchCover(level, rest, src, true)
-        if (rest.length)
-            this.drawStretchedSectors(ctx, t, rest, src, cover, cw, ch, ox, oy, !rects.length)
-        if (rects.length) {
-            this.drawZoomRasterSquares(ctx, raster, rects, k, x0, y0)
-            cover.raster = new Set()
-            cover.rasterK = k
-            for (const {u, v} of fromRaster) {
-                cover.covered.add(u + ',' + v)
-                cover.raster.add(u + ',' + v)
-            }
-            this.levelWork.rasterSquares += fromRaster.length
-        }
-        return cover
+        return {simple: false, fromRaster, rects, rest, k, x0, y0}
     }
     // TASK-1711: the first level of src (stretchSources) with a sector meeting square sq (u, v at level), as stretchCover's
     // partial cover draws; null without one.
@@ -7778,6 +7831,8 @@ class Grid extends SpritesGroup {
         const live = [], wanted = [], overlays = [], ground = [], upgrades = []
         // TASK-1733 (Grid.zoomLiveUnits): the held squares' units and texts live over them (not counted live: levelFrameEnd).
         const heldLive = Grid.zoomLiveUnits ? [] : null
+        // TASK-1739: (frameCover's level cover is made off the surface cache's path only: none here)
+        this.uncoverLevel(ctx)
         ctx.save()
         ctx.setTransform(1, 0, 0, 1, 0, 0)
         for (let v = Math.max(range.v0, board.v0); v <= Math.min(range.v1, board.v1); ++v) {
@@ -8353,10 +8408,20 @@ class Grid extends SpritesGroup {
         this.coverStandIn = undefined
         if (covered && plan !== covered.plan)
             this.coverSkyUnder(ctx, covered.rects)
+        // TASK-1739: a level cover (frameCover's levelStandInCover) is for a plan drawn whole first (the cache, the stand-in or
+        // the ground fill below); any other frame gets the sky and the slab shadow under its cells first.
+        if (!plan || !plan.cache && !plan.fill)
+            this.uncoverLevel(ctx)
         if (!plan)
             return false
-        if (plan.cache)
-            return this.drawSurfaceCache(ctx, true) ? 'cache' : false
+        if (plan.cache) {
+            this.levelCoverFits(ctx, 'surface')
+            const drawn = this.drawSurfaceCache(ctx, true)
+            if (!drawn)
+                this.uncoverLevel(ctx)
+            this.levelCover = undefined
+            return drawn ? 'cache' : false
+        }
         const cw = ctx.canvas.width, ch = ctx.canvas.height
         // TASK-1571: the view at the camera's scale not made yet (its light map or edges by tasks): the ground fill over the
         // board, the frame's units over it as over a stand-in (Grid.draw: 'fill').
@@ -8364,8 +8429,13 @@ class Grid extends SpritesGroup {
         // the fill only without one (no tile of the view is built: none drawn over).
         if (plan.fill) {
             this.litFrame = undefined
-            if (!this.drawStandIn(ctx, true))
+            this.levelCoverFits(ctx, this.standInSource(true) || 'fill')
+            if (!this.drawStandIn(ctx, true)) {
+                // (a cover made for the ground fill holds: the fill is drawn over its cells)
+                this.levelCoverFits(ctx, 'fill')
                 this.drawGroundFill(ctx, [{x: 0, y: 0, w: cw, h: ch}])
+            }
+            this.levelCover = undefined
             return 'fill'
         }
         const {view, rest} = plan
@@ -9066,13 +9136,21 @@ class Grid extends SpritesGroup {
         this.coverOpen = undefined
         this.coverSky = undefined
         this.coverStandIn = undefined
+        this.levelCover = undefined
+        this.levelChoice = undefined
+        this.coverBands = false
         // The sky's check first: a sky drawn with another key or board invalidates the light first.
-        if (!otherSettings.atmosphericVisuals || !atmosphericBackground.opaqueOver(ctx) || this.canUseSurfaceCache())
+        // TASK-1739: without the opaque sky raster (none made while the camera moves) a frame on its stand-in still draws the
+        // sky only where the stand-in leaves the canvas open (levelStandInCover: the canvas cleared first, as before).
+        if (!otherSettings.atmosphericVisuals || this.canUseSurfaceCache())
             return null
+        if (!atmosphericBackground.opaqueOver(ctx))
+            return this.skyKeyHolds() ? this.levelStandInCover(ctx) : null
         const plan = this.litPlan = this.planLitView(ctx)
         // TASK-1571: a fill plan's frame draws the sky whole, the ground fill over the board (drawLitView).
+        // TASK-1739: but a level frame on the stand-in (drawLevelStandIn) draws it only where the stand-in leaves it open.
         if (!plan || plan.cache || plan.fill)
-            return null
+            return this.levelStandInCover(ctx)
         if (plan.rest)
             return {open: this.coverOpen = []}
         const {t, view} = plan, cw = ctx.canvas.width, ch = ctx.canvas.height
@@ -9233,10 +9311,13 @@ class Grid extends SpritesGroup {
     // whole, since a clipped scaled draw samples its raster a level apart from the whole one.
     // TASK-1553 (Grid.shadowClip): drawn whole but clipped to the open part the sky is drawn on (the sky's blocks in it, if
     // any): the rest of the canvas is under the board's opaque images.
+    // TASK-1739: a zoom or level frame's cover (coverBands): in the open part's bands from the canvas's left edge
+    // (drawCoverBands), each drawn whole under one rectangle's clip, as the sky.
     drawSlabShadow(ctx) {
-        const open = this.coverOpen, sky = this.coverSky
+        const open = this.coverOpen, sky = this.coverSky, bands = this.coverBands
         this.coverOpen = undefined
         this.coverSky = undefined
+        this.coverBands = false
         if (open)
             mapDepth.ensureGeometry(this)
         const shadow = mapDepth.atmosphericShadow
@@ -9247,6 +9328,11 @@ class Grid extends SpritesGroup {
             const meets = r => r.x < x1 && r.x + r.w > x0 && r.y < y1 && r.y + r.h > y0
             if (!open.some(meets))
                 return
+            if (bands) {
+                drawCoverBands(ctx, coverBands(ctx.canvas.width, ctx.canvas.height, open).filter(meets),
+                    () => mapDepth.drawAtmosphericShadow(ctx, this))
+                return
+            }
             if (Grid.shadowClip) {
                 const rects = shadowClipRects(open, sky).filter(meets)
                 if (!rects.length)
@@ -9301,6 +9387,162 @@ class Grid extends SpritesGroup {
         mapDepth.drawAtmosphericShadow(ctx, this)
         ctx.restore()
         ++this.coverSkyUnders
+    }
+    // TASK-1739 (Grid.standInFrameCover): frameCover for a lit-path frame without exact tiles that drawLevelStandIn will draw
+    // on its stand-in (levelStandInChoice, made now and kept for it: levelChoice): the stand-in is drawn over the whole canvas
+    // before anything else of the board, so the sky and the slab shadow are drawn only outside its opaque part (the cells
+    // inside the board outline by its opacity margin, levelStandInMargin), as TASK-1553's covered squares. The cells are kept
+    // (levelCover); a frame that does not draw that stand-in after all gets the sky and the shadow there first (uncoverLevel).
+    // Null (the sky whole) otherwise.
+    // Else a lit plan without tiles (planLitView: plan.fill, plan.cache) is drawn whole by drawLitView the same way (its stand-in,
+    // else the ground fill; the surface cache standing in): covered alike. clear: the sky is not the opaque raster (the
+    // canvas is cleared first, as drawMain does then; the stand-in's cells need no clear under them either).
+    levelStandInCover(ctx) {
+        if (!Grid.standInFrameCover || this !== grid)
+            return null
+        const t = ctx.getTransform()
+        const choice = this.levelStandInChoice(ctx)
+        this.levelChoice = {ctx, t, choice}
+        let source
+        if (choice)
+            source = choice.standIn === 'standin' ? this.standInSource(choice.viewPending) : choice.standIn === true ? 'surface' : 'fill'
+        else {
+            let plan = this.litPlan
+            if (plan === undefined || plan && (plan.t.a !== t.a || plan.t.d !== t.d || plan.t.e !== t.e || plan.t.f !== t.f ||
+                    plan.t.b !== t.b || plan.t.c !== t.c))
+                plan = this.litPlan = this.planLitView(ctx)
+            source = !plan ? null : plan.cache ? 'surface' : plan.fill ? this.standInSource(true) || 'fill' : null
+        }
+        const margin = source ? this.levelStandInMargin(source, t) : 0
+        const cw = ctx.canvas.width, ch = ctx.canvas.height
+        const cells = margin > 0 ? this.outlineCoverCells(t, cw, ch, margin) : []
+        if (!cells.length)
+            return null
+        this.levelCover = {ctx, t, standIn: choice ? choice.standIn : null, source, rects: cells}
+        ++this.frameCoverWork.levelStandIn
+        const open = deviceRectsComplement(cw, ch, cells)
+        this.coverSky = null
+        this.coverBands = true
+        return {open: this.coverOpen = open, sky: null, clear: !atmosphericBackground.opaqueOver(ctx), level: true}
+    }
+    // TASK-1739: the sky drawn now holds the board's light (its key and board: atmosphericBackground.syncKey), so a plan made
+    // before it is the frame's.
+    skyKeyHolds() {
+        return atmosphericBackground.board === grid && atmosphericBackground.keyMatches()
+    }
+    // TASK-1739: the picture a frame draws whole first is source ('surface', 'cache', 'preview', 'fill'); a level cover expecting
+    // another gets the sky and the slab shadow under its cells first (before the picture: nothing of the board drawn yet).
+    // (Its cells are for the camera's transform when it was made: one changed since gets the background too.)
+    levelCoverFits(ctx, source) {
+        const cover = this.levelCover
+        if (!cover || cover.ctx !== ctx)
+            return
+        const t = ctx.getTransform(), c = cover.t
+        if (cover.source !== source || t.a !== c.a || t.b !== c.b || t.c !== c.c || t.d !== c.d || t.e !== c.e || t.f !== c.f)
+            this.uncoverLevel(ctx)
+    }
+    // TASK-1739: the device margin inside the board outline past which a level frame's stand-in (source: 'cache' or 'surface',
+    // the surface cache; 'preview', the stand-in preview; 'fill', the ground fill) is opaque, as standInCoverMargin's: two
+    // source pixels of the picture magnified and two device pixels (the fill: its outline's antialiasing, two device pixels);
+    // 0 without the picture.
+    levelStandInMargin(source, t) {
+        if (source === 'fill')
+            return mapDepth.outline ? 2 : 0
+        let k = 0
+        if (source === 'cache' || source === 'surface')
+            k = this.surfaceCache && this.surfaceCacheBounds ? this.surfaceCache.width / this.surfaceCacheBounds.width : 0
+        else if (source === 'preview')
+            k = this.standInPreview?.scale || 0
+        return k > 0 ? Math.ceil(2 + 2 * Math.max(t.a, t.d) / k) : 0
+    }
+    // TASK-1739: the cells (whole device pixel rectangles, COVER_CELL squares from each rectangle's corner, cut to it) of rects
+    // (default: the canvas cw x ch) inside the board outline by margin m at the camera's transform t (litSquareOpaque: a board
+    // picture with an opaque fill of the outline is opaque there).
+    outlineCoverCells(t, cw, ch, m, rects = null) {
+        mapDepth.ensureGeometry(this)
+        const b = mapDepth.bounds, out = []
+        if (!mapDepth.outlineLoop || !b || !(m > 0))
+            return out
+        // (the outline's box at the camera: a cell outside it is not inside the outline)
+        const bx0 = b.left * t.a + t.e, bx1 = b.right * t.a + t.e, by0 = b.top * t.d + t.f, by1 = b.bottom * t.d + t.f
+        // litSquareOpaque(view, x, y, x1, y1, m, false) for every cell, its loop walked once a row of cells (the same y, y1)
+        // instead of once a cell: the row's sides whose bounds meet its rows grown by m (near: x bounds), and the x where the
+        // sides cross its centre line (xs), with litSquareOpaque's very arithmetic, so the cells are the same.
+        const loop = mapDepth.outlineLoop, n = loop.length, rows = new Map()
+        const rowOf = (y0, y1) => {
+            const key = y0 + ',' + y1
+            let row = rows.get(key)
+            if (!row) {
+                const top = (y0 - m - t.f) / t.d, bottom = (y1 + m - t.f) / t.d, cy = (top + bottom) / 2
+                const near = [], xs = []
+                for (let k = 0; k < n; ++k) {
+                    const p = loop[k], q = loop[(k + 1) % n]
+                    if (Math.max(p.y, q.y) >= top && Math.min(p.y, q.y) <= bottom)
+                        near.push(Math.min(p.x, q.x), Math.max(p.x, q.x))
+                    if ((p.y > cy) !== (q.y > cy))
+                        xs.push(p.x + (cy - p.y) * (q.x - p.x) / (q.y - p.y))
+                }
+                rows.set(key, row = {near, xs})
+            }
+            return row
+        }
+        for (const r of rects || [{x: 0, y: 0, w: cw, h: ch}]) {
+            const rx0 = Math.max(0, Math.round(r.x)), ry0 = Math.max(0, Math.round(r.y))
+            const rx1 = Math.min(cw, Math.round(r.x + r.w)), ry1 = Math.min(ch, Math.round(r.y + r.h))
+            for (let y = ry0; y < ry1; y += COVER_CELL)
+                for (let x = rx0; x < rx1; x += COVER_CELL) {
+                    const x1 = Math.min(rx1, x + COVER_CELL), y1 = Math.min(ry1, y + COVER_CELL)
+                    if (x - m < bx0 || x1 + m > bx1 || y - m < by0 || y1 + m > by1)
+                        continue
+                    const {near, xs} = rowOf(y, y1)
+                    const left = (x - m - t.e) / t.a, right = (x1 + m - t.e) / t.a, cx = (left + right) / 2
+                    let meets = false
+                    for (let i = 0; i < near.length && !meets; i += 2)
+                        meets = near[i + 1] >= left && near[i] <= right
+                    if (meets)
+                        continue
+                    let inside = false
+                    for (const X of xs)
+                        if (cx < X)
+                            inside = !inside
+                    if (inside)
+                        out.push({x, y, w: x1 - x, h: y1 - y})
+                }
+        }
+        return out
+    }
+    // TASK-1739: a level frame's cover (levelStandInCover) whose stand-in is not drawn (ctx: the frame's context, at the
+    // camera's transform): the frame's background drawn again whole now, before anything of the board, as a frame without
+    // the cover draws it (the canvas cleared without the opaque sky raster, the sky, the hints, the slab shadow): the same
+    // pixels whatever the cover drew (a clipped scaled draw is not a part of the whole one: drawCoverBands).
+    uncoverLevel(ctx) {
+        const cover = this.levelCover
+        if (!cover || cover.ctx !== ctx)
+            return
+        this.levelCover = undefined
+        if (!atmosphericBackground.opaqueOver(ctx))
+            ctx.clearRect(canvas.offset.x, canvas.offset.y, width, height)
+        atmosphericBackground.draw(ctx, null, true)
+        drawBackgroundHints(ctx)
+        mapDepth.drawAtmosphericShadow(ctx, this)
+        ++this.frameCoverWork.uncovered
+    }
+    // TASK-1739 (Grid.standInFrameCover): a zoom gesture frame's (drawZoomSectors) cover: the cells of the canvas inside the
+    // board outline by the underlay's opacity margin where the frame draws its underlay (drawZoomUnderlay: the surface cache,
+    // else the stand-in preview, an opaque fill of the outline under the board; whole: all, else under the squares rects)
+    // first, so the sky and the slab shadow are drawn only in the rest (open). Null (drawn whole) without an underlay or cells.
+    // (Without the opaque sky raster the frame clears the canvas first as before: the cells are under the opaque underlay.)
+    zoomFrameCover(ctx, t, cw, ch, all, rects) {
+        if (!Grid.standInFrameCover || this !== grid || !this.skyKeyHolds() || !all && !rects.length)
+            return null
+        const k = this.zoomUnderlayMagnification(t.a)
+        if (!isFinite(k) || !(k > 0))
+            return null
+        const cells = this.outlineCoverCells(t, cw, ch, Math.ceil(2 + 2 * k), all ? null : rects)
+        if (!cells.length)
+            return null
+        ++this.frameCoverWork.zoom
+        return {open: deviceRectsComplement(cw, ch, cells), cells}
     }
     // Whether view still draws this board at transform t's scale: the same scale, light map
     // raster and board state (its own captured copy, compared as the surface cache's).
@@ -11071,6 +11313,9 @@ class Grid extends SpritesGroup {
         }
         // At or below the cache's scale a frame without the cache draws directly.
         const cached = this.canUseSurfaceCache()
+        // TASK-1739: (a level cover is made off the cache's path only: drawLitView takes it)
+        if (cached)
+            this.uncoverLevel(ctx)
         if (cached && this.drawSurfaceCache(ctx, true)) {
             if (this.litView || this.litRestCanvas)
                 this.releaseLitCanvases()
@@ -11095,6 +11340,7 @@ class Grid extends SpritesGroup {
         if (lit)
             return 'lit'
 
+        this.uncoverLevel(ctx)
         mapDepth.drawUnderlay(ctx, this)
         mapDepth.renderAtmosphericSides(ctx)
         this.drawHexagons(ctx)
@@ -11132,6 +11378,12 @@ class Grid extends SpritesGroup {
         if (levelStandIn)
             ++this.frameStandIns
         const surface = scene || sectored || this.drawMapSurface(ctx)
+        // TASK-1739: every path above takes or gives up frameCover's level cover before drawing the board; one left (none
+        // expected: counted) gets the sky now.
+        if (!pass && this.levelCover && this.levelCover.ctx === ctx) {
+            ++this.frameCoverWork.leaked
+            this.uncoverLevel(ctx)
+        }
         this.frameSurface = surface
         // TASK-1736: the main board's frame, for the 'Loading…' label's end (visibleDrawComplete).
         if (!pass) {
@@ -12743,6 +12995,114 @@ function shadowClipRects(open, blocks) {
                 out.push({x: x0, y: y0, w: x1 - x0, h: y1 - y0})
         }
     return out
+}
+
+// TASK-1739: the part of the canvas cw x ch outside rects (disjoint whole device pixel rectangles {x, y, w, h}) as disjoint
+// rectangles: rows between the rectangles' edges, each row's gaps, a gap the same as one ending on the row above joined to it.
+function deviceRectsComplement(cw, ch, rects) {
+    const ys = [...new Set([0, ch, ...rects.flatMap(r => [r.y, r.y + r.h])])].filter(y => y >= 0 && y <= ch).sort((a, b) => a - b)
+    const out = []
+    let above = []
+    for (let k = 0; k + 1 < ys.length; ++k) {
+        const y0 = ys[k], y1 = ys[k + 1], spans = []
+        for (const r of rects.filter(r => r.y <= y0 && r.y + r.h >= y1).sort((p, q) => p.x - q.x)) {
+            const last = spans[spans.length - 1]
+            if (last && r.x <= last.x1)
+                last.x1 = Math.max(last.x1, r.x + r.w)
+            else
+                spans.push({x0: r.x, x1: r.x + r.w})
+        }
+        const row = []
+        let x = 0
+        for (const s of spans.concat({x0: cw, x1: cw})) {
+            const x1 = Math.min(cw, s.x0)
+            if (x1 > x) {
+                const up = above.find(o => o.x === x && o.w === x1 - x)
+                if (up) {
+                    up.h = y1 - up.y
+                    row.push(up)
+                }
+                else {
+                    const r = {x, y: y0, w: x1 - x, h: y1 - y0}
+                    out.push(r)
+                    row.push(r)
+                }
+            }
+            x = Math.max(x, s.x1)
+        }
+        above = row
+    }
+    return out
+}
+
+// TASK-1739: the bands from the canvas's left edge (x 0, whole device pixels, disjoint) that hold the open rectangles open
+// (disjoint, of a cw x ch canvas): each row between the rectangles' edges up to its rightmost open pixel, rows of the same
+// width joined. A scaled drawImage on Chromium's software canvas clipped to one such band draws the same pixels as the
+// whole draw there; clipped to a rectangle starting right of the draw's left edge, or to several rectangles at once, some
+// device columns come out apart (by 1-10 levels: artifacts/TASK-1739/tools/clipexact.js).
+function coverBands(cw, ch, open) {
+    const ys = [...new Set([0, ch, ...open.flatMap(r => [r.y, r.y + r.h])])].filter(y => y >= 0 && y <= ch).sort((a, b) => a - b)
+    const out = []
+    for (let k = 0; k + 1 < ys.length; ++k) {
+        const y0 = ys[k], y1 = ys[k + 1]
+        let right = 0
+        for (const r of open)
+            if (r.w > 0 && r.y < y1 && r.y + r.h > y0)
+                right = Math.max(right, Math.min(cw, r.x + r.w))
+        if (!right)
+            continue
+        const last = out[out.length - 1]
+        if (last && last.y + last.h === y0 && last.w === right)
+            last.h = y1 - last.y
+        else
+            out.push({x: 0, y: y0, w: right, h: y1 - y0})
+    }
+    return out
+}
+// TASK-1739: draw() (on ctx at its transform) once in each band (coverBands), clipped to it alone.
+function drawCoverBands(ctx, bands, draw) {
+    for (const band of bands) {
+        ctx.save()
+        clipToDeviceRectAtCamera(ctx, band)
+        draw()
+        ctx.restore()
+    }
+}
+// TASK-1739: ctx clipped to the device rectangle r (whole device pixels) without leaving its transform (the camera's: a scale
+// and a translation): the rectangle given in world coordinates (its device corners within a hair of whole pixels, which Skia
+// clips as whole pixels). clipToDeviceRects' setTransform there and back would not give the camera's transform back: Chrome
+// rounds setTransform's arguments to single precision (TASK-1517; tools/settransform-exact.js: 0 of 500 exact, save/restore
+// 500), so what is drawn after at the camera would be drawn a hair off.
+function clipToDeviceRectAtCamera(ctx, r) {
+    const t = ctx.getTransform()
+    if (t.b !== 0 || t.c !== 0 || !t.a || !t.d) {
+        clipToDeviceRects(ctx, [r])
+        ctx.setTransform(t.a, t.b, t.c, t.d, t.e, t.f)
+        return
+    }
+    ctx.beginPath()
+    ctx.rect((r.x - t.e) / t.a, (r.y - t.f) / t.d, r.w / t.a, r.h / t.d)
+    ctx.clip()
+}
+// TASK-1739: the sky and the hints of a zoom or level frame's cover (open: its open rectangles) on ctx (the camera's
+// transform): in the open part's bands (drawCoverBands); the sky's own work (its key, the page behind it, its raster steps)
+// done once, as by every frame drawing it, even with nothing open (then clipped to nothing; the hints too, for their hit
+// rectangles).
+function drawCoverSky(ctx, open) {
+    const bands = coverBands(ctx.canvas.width, ctx.canvas.height, open)
+    ctx.save()
+    if (bands.length)
+        clipToDeviceRectAtCamera(ctx, bands[0])
+    else {
+        ctx.beginPath()
+        ctx.clip()
+    }
+    atmosphericBackground.draw(ctx)
+    if (!bands.length)
+        drawBackgroundHints(ctx)
+    ctx.restore()
+    drawCoverBands(ctx, bands.slice(1), () => atmosphericBackground.draw(ctx, null, true))
+    drawCoverBands(ctx, bands, () => drawBackgroundHints(ctx))
 }
 
 function clipToDeviceRects(ctx, rects) {
@@ -14493,6 +14853,16 @@ Grid.litShareTurns = true
 // the slab shadow is clipped to the part of the canvas the sky is drawn on (Grid.drawSlabShadow).
 Grid.standInCover = true
 Grid.shadowClip = true
+// TASK-1739: a zoom gesture's frame drawn from the levels (drawZoomSectors) and a level frame on the lit path's stand-in
+// (drawLevelStandIn) draw the sky and the slab shadow only where their opaque underlay or stand-in leaves the canvas open
+// (zoomFrameCover, levelStandInCover: inside the board outline by the picture's opacity margin, COVER_CELL cells; the open
+// part drawn in bands from the canvas's left edge: drawCoverBands). On this host's software canvas each magnified full-screen
+// draw so skipped (the slab shadow; the sky's image while its raster is not made) was ~85-100 ms at CPU 4x. False: as
+// ead76054 (the sky and the shadow whole).
+// (A level frame's stand-in is still drawn again under its stretched and held squares: that second draw is clipped to the
+// squares, and a clipped magnified draw on Chromium's software canvas samples some device columns apart from the whole one
+// (artifacts/TASK-1739/tools/clipexact.js), so skipping it changed pixels in motion.)
+Grid.standInFrameCover = true
 // TASK-1374: true draws a zoom gesture's frames from the zoom raster, the board rebuilt once when it ends (Grid.drawZoomRaster);
 // false draws them as any frame (the board directly above the surface cache's scale on a desktop).
 Grid.zoomRasters = true
@@ -14751,6 +15121,8 @@ Grid.sectorWorkerOn = () => !!(Grid.sectorModule && Grid.sectorWorker && !Grid.o
 const LEVEL_SOURCES = 4
 // The sectors a level frame draws stretched at most (stretchCover).
 const LEVEL_MAX_DRAWS = 100
+// TASK-1739: the side (device pixels) of the cells zoomFrameCover and levelStandInCover test against the board outline.
+const COVER_CELL = 128
 // The most a level is magnified to stand in for the camera's (stretchSources).
 const LEVEL_MAX_MAGNIFY = 8
 // Draw calls the tasks between two frames make after a zoom (the unit sector builds and the lit tile steps together:

@@ -49,6 +49,14 @@ function drawBoard() {
         atmosphericBackground.draw(ctx)
         drawBackgroundHints(ctx)
     }
+    // TASK-1739: a zoom or level frame's cover (Grid.levelStandInCover) clears the canvas first without the opaque sky raster,
+    // as above, and draws the sky in the open part's bands (drawCoverSky: with nothing open too, for the sky's own work).
+    else if (cover.level) {
+        if (cover.clear)
+            ctx.clearRect(canvas.offset.x, canvas.offset.y,
+                width, height)
+        drawCoverSky(ctx, cover.open)
+    }
     else if (cover.open.length) {
         // clipToDeviceRects leaves the identity transform; the hints are in world space (the camera's).
         const camera = ctx.getTransform()

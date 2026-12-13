@@ -401,7 +401,16 @@ const atmosphericBackground = {
         else ++this.fallbackRasterizations
     },
     // blocks (TASK-1545, Grid.frameCover's sky): the sky raster's blocks to draw, not the whole raster.
-    draw(ctx, blocks = null) {
+    // TASK-1739: again, the sky drawn again in the same frame (another clip, Grid's drawCoverBands): only its picture as it is
+    // (the raster or the image), none of draw's own work (the key, the page, a raster step) done twice.
+    draw(ctx, blocks = null, again = false) {
+        if (again) {
+            const fallbacks = this.fallbacks
+            if (otherSettings.atmosphericVisuals)
+                this.blitSky(ctx, ctx.canvas.width, ctx.canvas.height, blocks)
+            this.fallbacks = fallbacks
+            return
+        }
         // Bind independently of the optional sprite startup counter.
         this.watch(ctx.canvas)
         this.syncKey()
@@ -568,6 +577,11 @@ const atmosphericBackground = {
                 raster.width = raster.height = 0
             }
         }
+        this.blitSky(ctx, w, h, blocks)
+    },
+    // The sky's picture now on ctx (w x h): the raster (its blocks), else the image or navy.
+    blitSky(ctx, w, h, blocks = null) {
+        if (!w || !h) return
         ctx.save()
         ctx.setTransform(1, 0, 0, 1, 0, 0)
         if (blocks && this.blocksFor(w, h)) this.drawBlocks(ctx, blocks)
