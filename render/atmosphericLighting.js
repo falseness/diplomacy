@@ -275,6 +275,10 @@ const atmosphericLighting = {
         // radii, flattened to flat of its width, alpha at its core, in color.
         contact: {radius: 0.55, flat: 0.5, alpha: 0.7, color: '30,22,22'}
     },
+    // TASK-1745: objects cast no shadows (false): drawShadows draws nothing (no casters, no silhouettes built), castsShadow
+    // is false (no shadow reach in the surface cache's change rects / cell reach), menu's prebuild makes no silhouettes.
+    // The sun light (KEY, BEAMS, the light map) is not touched. true: the shadows as before.
+    OBJECT_SHADOWS: false,
     // The last shadow pass's casters: {x, y, by: 'key' | 'lamp', angle (degrees), lampRadii, strength, alpha}.
     shadowLog: [],
     // Flat objects cast no shadow.
@@ -2668,7 +2672,7 @@ const atmosphericLighting = {
     // Whether drawShadows lets building on the cell (x, y) cast a shadow (casters on screen aside). cached: building as a
     // surface cache drew it, so one killed since (a tower a catapult destroyed) still cast its shadow there.
     castsShadow(board, x, y, building, cached = false) {
-        return building.notEmpty() && (cached || !building.killed) && !building.isInvisible && !building.isMapEdge &&
+        return this.OBJECT_SHADOWS && building.notEmpty() && (cached || !building.killed) && !building.isInvisible && !building.isMapEdge &&
             !building.isBuildingProduction() && !board.observedBuilding(board.arr[x][y]) &&
             !this.flatObjects.includes(building.name) && !this.emitsLight(building)
     },
@@ -2709,6 +2713,10 @@ const atmosphericLighting = {
     // the cast shadows SHADOW_STEP_CASTERS a step: the same calls in the same order. Without fine, one step.
     SHADOW_STEP_CASTERS: 24,
     *drawShadowSteps(ctx, board, fine = false) {
+        if (!this.OBJECT_SHADOWS) {
+            this.shadowLog = []
+            return
+        }
         if (!otherSettings.atmosphericVisuals) return
         // The clip's cells from the canvas rows (onCanvas), the casters from the drawn range; lamps
         // from the whole board, as an off-screen lamp still turns an on-screen shadow.

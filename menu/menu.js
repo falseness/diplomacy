@@ -4182,7 +4182,8 @@ const menuPrebuild = {
             for (const _ of atmosphericLighting.prebuildLampSteps())
                 yield 'lampOverlay'
             // TASK-1632: the soft shadows' silhouettes of the sprites that cast them (atmosphericLighting.drawShadows).
-            for (const name of this.SHADOW_CASTERS)
+            // (TASK-1745: none while objects cast no shadows, atmosphericLighting.OBJECT_SHADOWS.)
+            if (atmosphericLighting.OBJECT_SHADOWS) for (const name of this.SHADOW_CASTERS)
                 if (cachedImages[name]?.width && !atmosphericLighting.shadowSilhouettes.has(cachedImages[name])) {
                     atmosphericLighting.shadowSilhouette(cachedImages[name])
                     yield 'shadowSilhouette'

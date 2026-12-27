@@ -15621,7 +15621,8 @@ Grid.standInLampSteps = true
 Grid.litTileMapSteps = true
 // TASK-1657: a lit tile's light map built in fine steps beside the map it replaces (atmosphericLighting.stepShadowMap), each
 // step's raster in it, before its light step; false: Grid.litTileMapSteps (built whole in one step).
-Grid.litTileShadowMap = true
+// TASK-1745: false: no shadow-map builds; the sun's light map is built whole (lightMap), once per board and resolution.
+Grid.litTileShadowMap = false
 const LIT_MAP_STEP = 'lit-map'
 // TASK-1617: the spare quarters of every board (Grid.prototype.litTilePool), and the quarters lent to tiles the Worker is making
 // (they come back to the pool when the tile does: the rest's top-up leaves room for them, else the pool overflowed when they
