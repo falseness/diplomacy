@@ -1680,9 +1680,11 @@ class Grid extends SpritesGroup {
         return {cells, path: maskPath(out, W, H), box: cells.length ? pixelRect(bx0, by0, bx1, by1, W, H) : null}
     }
     // A cell's variant in the cell layer: its surface state (owner colour, suburb, fog), its building's cached image, the
-    // surface states of the cells round it (their tiles' antialiased edges and their fog reach its pixels), and (TASK-1314)
-    // the owners whose territory glow reaches it (cellGlowCells: the light map's owners there, atmosphericLighting.ownerValue,
-    // the cool spill's only for an owner bluer than red), so a capture gives every cell its glow reaches a new variant.
+    // surface states of the cells round it (their tiles' antialiased edges and their fog reach its pixels), and (TASK-1315)
+    // whether the buildings reaching it are in view, and (TASK-1744) whether each cell two steps away is owned (cellRing2:
+    // the light map's region a cell becoming owned or neutral redraws, its hexagon grown by the region's margin, reaches
+    // their pixels; no territory glow and no owner colour, so a capture of an owned cell gives only the cell and its
+    // neighbours new variants).
     cellLayerKey(i, j) {
         const cell = this.arr[i][j], building = this.isCacheableBuilding(cell.building) ? cell.building : undefined
         let key = this.getSurfaceStateValue(i, j, false) + ':' + (building ? this.getEntityBodyImageName(building) : '')
@@ -1690,7 +1692,7 @@ class Grid extends SpritesGroup {
             const row = this.arr[i + di], other = row && row[j + dj]
             key += ',' + (other ? this.getSurfaceStateValue(i + di, j + dj, false) : '-')
         }
-        const L = atmosphericLighting, near = this.cellGlowCells(), h = this.arr[0].length, index = i * h + j
+        const h = this.arr[0].length, index = i * h + j
         // TASK-1315: whether each building whose sprite or shadow reaches the cell is in view (cellBuildingReach).
         key += '|'
         for (const k of (this.cellReachPass || this.cellBuildingReach())[index]) {
@@ -1698,28 +1700,48 @@ class Grid extends SpritesGroup {
             key += isFogOfWar && !this.fogOfWar[q][k - q * h] ? 0 : 1
         }
         key += '|'
-        for (const [list, cool] of [[near.warm[index], false], [near.cool[index], true]]) {
-            for (const k of list) {
-                const q = Math.floor(k / h), owner = L.ownerValue(this, this.arr[q][k - q * h])
-                if (owner && (!cool || L.glowReach(owner) > near.warmReach))
-                    key += k + ':' + owner + ';'
-            }
+        for (const k of this.cellRing2()[index]) {
+            const q = Math.floor(k / h)
+            key += atmosphericLighting.ownerValue(this, this.arr[q][k - q * h])
         }
         return key
     }
     // TASK-1626: what cellLayerKey reads of the board, taken now (states: cellLayerStates', the cells' surface state values;
-    // names: the cacheable building's image name or ''; owners: the territory owner values, ownerValue), so a split's keys
-    // (cellSplitPrep, made in steps) are the keys of the board as the split was started, whatever changes between its steps.
+    // names: the cacheable building's image name or ''; owned: atmosphericLighting.ownerValue, whether owned), so a split's
+    // keys (cellSplitPrep, made in steps) are the keys of the board as the split was started, whatever changes between its steps.
     cellLayerFrozen(states) {
         const L = atmosphericLighting, h = this.arr[0].length, n = this.arr.length * h
-        const names = new Array(n), owners = new Uint16Array(n)
+        const names = new Array(n), owned = new Uint8Array(n)
         for (let i = 0, index = 0; i < this.arr.length; ++i)
             for (let j = 0; j < h; ++j, ++index) {
                 const cell = this.arr[i][j]
                 names[index] = this.isCacheableBuilding(cell.building) ? this.getEntityBodyImageName(cell.building) : ''
-                owners[index] = L.ownerValue(this, cell) || 0
+                owned[index] = L.ownerValue(this, cell) || 0
             }
-        return {states, names, owners}
+        return {states, names, owned}
+    }
+    // TASK-1744: per cell (board index) the cells two steps away (neighbours of its neighbours, not it or its neighbours),
+    // kept for the board's size.
+    cellRing2() {
+        const w = this.arr.length, h = this.arr[0].length, id = w + 'x' + h
+        if (this.cellRing2Kept?.id === id)
+            return this.cellRing2Kept.rings
+        const near = (i, j) => neighborhood[i & 1].map(([a, b]) => [i + a, j + b]).filter(([a, b]) => a >= 0 && b >= 0 && a < w && b < h)
+        const rings = []
+        for (let i = 0; i < w; ++i)
+            for (let j = 0; j < h; ++j) {
+                const first = new Set(near(i, j).map(([a, b]) => a * h + b)), ring = new Set()
+                for (const k of first) {
+                    const a = Math.floor(k / h)
+                    for (const [c, d] of near(a, k - a * h)) {
+                        const m = c * h + d
+                        if (m !== i * h + j && !first.has(m)) ring.add(m)
+                    }
+                }
+                rings.push([...ring].sort((x, y) => x - y))
+            }
+        this.cellRing2Kept = {id, rings}
+        return rings
     }
     // cellLayerKey of cell (i, j) from frozen (cellLayerFrozen) instead of the board: the same string for the same board.
     cellLayerKeyFrozen(i, j, frozen) {
@@ -1729,52 +1751,14 @@ class Grid extends SpritesGroup {
             const row = this.arr[i + di], other = row && row[j + dj]
             key += ',' + (other ? states[(i + di) * h + j + dj] : '-')
         }
-        const L = atmosphericLighting, near = this.cellGlowCells()
         key += '|'
         // (a cell's state's fog bit: in view, or no fog of war, as cellLayerKey reads the fog)
         for (const k of (this.cellReachPass || this.cellBuildingReach())[index])
             key += states[k] & 1
         key += '|'
-        for (const [list, cool] of [[near.warm[index], false], [near.cool[index], true]]) {
-            for (const k of list) {
-                const owner = frozen.owners[k]
-                if (owner && (!cool || L.glowReach(owner) > near.warmReach))
-                    key += k + ':' + owner + ';'
-            }
-        }
+        for (const k of this.cellRing2()[index])
+            key += frozen.owned[k]
         return key
-    }
-    // Per cell (board index) the cells whose territory glow can reach its hexagon (centres within the glow's reach plus a
-    // hexagon and CELL_GLOW_MARGIN radii, for the light map's sampling): warm, within TERRITORY's reach; cool, beyond it within
-    // the cool spill's. Kept for the board's size and hex radius.
-    cellGlowCells() {
-        const w = this.arr.length, h = this.arr[0].length, r = basis.r, {reach, cool} = atmosphericLighting.TERRITORY
-        const id = w + 'x' + h + ',' + r + ',' + basis.offset.x + ',' + basis.offset.y
-        if (this.cellGlowNear?.id === id)
-            return this.cellGlowNear
-        const warmReach = reach * r, coolReach = Math.max(reach, cool && (cool.map || cool.gain) ? cool.reach : 0) * r
-        const warmR = warmReach + (1 + CELL_GLOW_MARGIN) * r, coolR = coolReach + (1 + CELL_GLOW_MARGIN) * r
-        const ox = basis.offset.x, oy = basis.offset.y, di = Math.ceil(coolR / ox), dj = Math.ceil(coolR / (2 * oy)) + 1
-        const warm = [], coolCells = []
-        for (let i = 0; i < w; ++i) {
-            for (let j = 0; j < h; ++j) {
-                const cx = i * ox, cy = (2 * j + (i & 1)) * oy, near = [], far = []
-                for (let a = Math.max(0, i - di); a < Math.min(w, i + di + 1); ++a) {
-                    for (let b = Math.max(0, j - dj); b < Math.min(h, j + dj + 1); ++b) {
-                        if (a === i && b === j)
-                            continue
-                        const d = Math.hypot(a * ox - cx, (2 * b + (a & 1)) * oy - cy)
-                        if (d <= warmR)
-                            near.push(a * h + b)
-                        else if (d <= coolR)
-                            far.push(a * h + b)
-                    }
-                }
-                warm.push(near)
-                coolCells.push(far)
-            }
-        }
-        return this.cellGlowNear = {id, warm, cool: coolCells, warmReach}
     }
     // TASK-1315: per cell (board index) the other cells whose building's sprite (as drawn in view and as a fog landmark) or
     // shadow (atmosphericLighting.shadowBounds, its lamps the board's now) reaches the cell's hexagon: fog a move uncovers
@@ -4182,7 +4166,8 @@ class Grid extends SpritesGroup {
     // The light map brought up to the board's light state for a patch whose changed cells' light rectangles are rects,
     // found against the light state stored (atmosphericLighting.updateMapRegion at cap's resolution), unless it has it
     // already (another patch brought it). Returns whether the map now has the board's light state.
-    // With the cell layer (light states without owners) a capture's glow is brought up as its owners (syncOwners).
+    // With the cell layer (light states without owners) a cell becoming owned or neutral is brought up as its owners
+    // (syncOwners; TASK-1744: a capture of an owned cell changes nothing there, no territory glow).
     patchLightMap(rects, stored, cap) {
         const L = atmosphericLighting
         if (L.map && L.sameLightState(this, L.mapState))
@@ -4191,28 +4176,20 @@ class Grid extends SpritesGroup {
     }
     // The world rectangles {x0, y0, x1, y1} the cells changes (board indices) draw on in the surface cache, as captured
     // and as now: cells (each its hexagon, with its tile, grout and fog variant, and the sprites of its building then and
-    // now with their shadows) and light (the cells whose light value changed: the hexagon, or the territory glow of an
-    // owned one); sprites: the rectangles of those sprites and shadows alone for the cells whose sprite changed (another
+    // now with their shadows) and light (the cells whose light value changed: the hexagon; TASK-1744: no territory glow);
+    // sprites: the rectangles of those sprites and shadows alone for the cells whose sprite changed (another
     // image or none; Grid.drawPatchCells). null when a lamp or a portal is among them.
     surfaceCacheChangeRects(changes) {
         const h = this.arr[0].length, r = basis.r, hex = 1.1 * r
         const {sources} = atmosphericLighting.collect(this, false, false)
         const lighting = this.surfaceCacheLighting, buildings = this.surfaceCacheBuildings, images = this.surfaceCacheBuildingImages
         const inertBuildings = this.surfaceCacheInertBuildings, natureNames = this.surfaceCacheNatureNames
-        // A light value's lamp kind (shownLightValue: 1 + 2 x lamp kind + 8 x (owner colour + 1)); the reach of an owned
-        // value's territory glow (territoryGlow: the cool spill only for an owner bluer than red).
+        // A light value's lamp kind (shownLightValue: 1 + 2 x lamp kind, + 8 owned).
         const lampKind = v => v > 0 ? ((v - 1) % 8) >> 1 : 0
-        const {reach: warm, cool} = atmosphericLighting.TERRITORY
-        const glow = v => {
-            if (v < 8)
-                return 0
-            const owner = typeof players !== 'undefined' ? players[(v >> 3) - 1]?.color : null
-            return Math.max(warm, !owner || cool && (cool.map || cool.gain) && owner.b > owner.r ? cool.reach : 0) * r
-        }
-        // With the cell layer the light values hold no owner (atmosphericLighting.ownerFree): a cell's owner then and now
-        // (its surface state's colour, as collect lists it: in view and known; ownerValue) gives its glow's reach.
+        // With the cell layer the light values hold no owner (atmosphericLighting.ownerFree): whether a cell is owned then and
+        // now (its surface state's colour, as collect lists it: in view and known; ownerValue) tells a light change.
         const ownerFree = atmosphericLighting.ownerFree(this), states = this.surfaceCacheState
-        const ownerOf = v => (v & 1) && (v >> 2) > 1 ? (v >> 2) - 1 : 0
+        const ownedOf = v => (v & 1) && (v >> 2) > 1 ? 1 : 0
         const cells = [], light = [], sprites = []
         let lampCells = null
         for (const index of changes) {
@@ -4258,17 +4235,14 @@ class Grid extends SpritesGroup {
             if (shownBefore !== image(cell.building))
                 sprites.push(...mine)
             if (ownerFree) {
-                const before = ownerOf(states[index]), after = atmosphericLighting.ownerValue(this, cell)
-                if (was === now && before === after)
+                if (was === now && ownedOf(states[index]) === atmosphericLighting.ownerValue(this, cell))
                     continue
-                const reach = Math.max(hex, atmosphericLighting.glowReach(before), atmosphericLighting.glowReach(after))
-                light.push({x0: c.x - reach, y0: c.y - reach, x1: c.x + reach, y1: c.y + reach})
+                light.push({x0: c.x - hex, y0: c.y - hex, x1: c.x + hex, y1: c.y + hex})
                 continue
             }
             if (was === now)
                 continue
-            const reach = Math.max(hex, glow(was), glow(now))
-            light.push({x0: c.x - reach, y0: c.y - reach, x1: c.x + reach, y1: c.y + reach})
+            light.push({x0: c.x - hex, y0: c.y - hex, x1: c.x + hex, y1: c.y + hex})
         }
         if (lampCells) {
             const reach = this.lampReachRects(lampCells, lampKind, sources)
@@ -11160,11 +11134,8 @@ class Grid extends SpritesGroup {
         const boxes = [...found.cells, ...found.light.map(r => ({x0: r.x0 - texel, y0: r.y0 - texel, x1: r.x1 + texel, y1: r.y1 + texel}))]
         if (!boxes.length)
             return []
-        // Grown by the territory glow's cool spill past its warm reach (TERRITORY.cool.reach - reach hex radii): the change's
-        // light rectangles give the warm reach only where the owner's colour is not known to be blue (probes/dirty-probe-g:
-        // a kept sector 3.7 radii from a changed cell 2/255 off), and a kept sector is never drawn again unless dirtied.
-        const T = atmosphericLighting.TERRITORY, m = T.cool ? Math.max(0, T.cool.reach - T.reach) * basis.r : 0
-        return this.staleSectorsIn(view, boxes.map(r => ({x: r.x0 - m, y: r.y0 - m, w: r.x1 - r.x0 + 2 * m, h: r.y1 - r.y0 + 2 * m})))
+        // (TASK-1744: not grown by a territory glow's spill any more: there is none.)
+        return this.staleSectorsIn(view, boxes.map(r => ({x: r.x0, y: r.y0, w: r.x1 - r.x0, h: r.y1 - r.y0})))
     }
     // staleSectors for world rectangles rects (a rectangle or a list; not yet grown), each on its own (not their union).
     staleSectorsIn(view, rects) {
@@ -14800,8 +14771,6 @@ function fillCellMask(g, path) {
     g.restore()
 }
 Grid.cellMaskWork = {builds: 0, hits: 0, tests: 0, distances: 0}
-// Hex radii beyond a hexagon and the glow's reach within which an owner's glow counts in a cell's variant (Grid.cellGlowCells).
-const CELL_GLOW_MARGIN = 0.5
 // Patch margins round a surface cache variant render (Grid.renderSurfaceCellSprites): with one, the fog's edge where it meets
 // a rendered cell's corner came out up to 26 levels off the whole build at the fogged hot-seat board's opening fit (scale
 // 0.24, test-cell-layer glow: 2 pixels at 12 and 15 levels in the frame); with four, at most 3 (TASK-1314).

@@ -22,7 +22,7 @@ const atmosphericLighting = {
     // The ambient is warm on the near half (red kept, blue held back) with a bright golden gain in the
     // upper-left corner; across the middle of the board a peach-cream (a little red added to ambient and gain,
     // green and blue held back, so the stone keeps its warmth instead of reading grey), then a neutral warm grey-cream
-    // and on the far side (the cool light there is the blue territory's spill, TERRITORY.cool),
+    // and on the far side,
     // turning a light grey-blue only along the far edge.
     KEY: [
         [0, [211, 219, 228], [60, 44, 20]],
@@ -98,16 +98,11 @@ const atmosphericLighting = {
     // Smooth (near-Gaussian) radial falloff of every spill layer, so no rim or hex edge shows.
     SPILL_STOPS: [[0, 1], [0.1, 0.985], [0.2, 0.94], [0.3, 0.87], [0.4, 0.77], [0.5, 0.64], [0.6, 0.49],
         [0.7, 0.33], [0.8, 0.18], [0.9, 0.06], [1, 0]],
-    // Glow of owned tiles on the stone next to them: reach in hex radii, colour mixed towards white.
-    // Owned tiles: colour gamma (deeper), a stone mix [r, g, b, amount]. A cool colour shows far
-    // over the warm stone, so it also spills as cool light (cool: a blue multiply and a blue lift, at
-    // alpha times how much bluer than red the owner is, over reach with stops [t, alpha]): the stone
-    // next to the blue territory glows a luminous blue that fades out over about three cells and
-    // joins the cool rim (RIM), while the board's interior keeps no blue haze.
+    // Owned tiles: colour gamma (deeper), a stone mix [r, g, b, amount].
     // TASK-1636: TASK-1584's restrained OKLab tint reverted (suburbs and captured cells looked the same).
-    TERRITORY: {reach: 2.2, mix: 0.5, depth: 2.1, stone: [215, 200, 190, 0.12],
-        cool: {reach: 5, alpha: 0.75, stops: [[0, 1], [0.3, 0.75], [0.6, 0.35], [1, 0]],
-            map: [170, 200, 250], gain: [0, 35, 85]}},
+    // TASK-1744: no territory glow: an owned tile's colour no longer spills onto the stone round it (the warm glow and
+    // the cool spill of a blue owner are gone), so the light map knows of owners only which cells are owned (unlit).
+    TERRITORY: {depth: 2.1, stone: [215, 200, 190, 0.12]},
     // Cool sky fill on the side away from the key light: the sky's blue lights the board's right
     // edge (its full height) and its bottom edge, fading out along the bottom towards the key side
     // (from fade[1] to fade[0], fractions of the board width), the right edge fading out towards the
@@ -402,18 +397,17 @@ const atmosphericLighting = {
             if (!includeCells && !emitsLight) continue
             const pos = hex.calcPos()
             const name = emitsLight ? building.isDemonPortal ? 'demonPortal' : building.name : ''
-            // Owned tiles keep their player colour: no stone lighting, a soft glow of it instead.
+            // Owned tiles keep their player colour: no stone lighting (TASK-1744: and no glow of it on the stone).
             const owner = hex.playerColor ? hex.player?.color : null
             if (includeCells) cells.push({x, y, pos, owner})
             if (emitsLight) sources.push({x, y, pos, name})
-            if (includeKey) key += x + ',' + y + (emitsLight ? ',' + name : '') +
-                (owner ? ',o' + hex.playerColor : '') + ';'
+            if (includeKey) key += x + ',' + y + (emitsLight ? ',' + name : '') + (owner ? ',o' : '') + ';'
         }
         return {cells, sources, key}
     },
     // The information of collect(board).key as numbers, in a reused array: basis.r, then per cell
-    // (in collect's order) 0 when not collected, else 1 + 2 * lamp kind + 8 * (owner colour + 1)
-    // for an owned tile. The per-frame cache checks compare it (sameLightState) instead of
+    // (in collect's order) 0 when not collected, else 1 + 2 * lamp kind, + 8 for an owned tile (TASK-1744: whichever
+    // owner: the light map only leaves owned cells unlit, so a capture of an owned cell changes no light state). The per-frame cache checks compare it (sameLightState) instead of
     // building and comparing a string of every cell, which loaded every frame with garbage.
     LAMP_KINDS: ['', 'town', 'goldmine', 'demonPortal'],
     lightState(board) {
@@ -450,20 +444,21 @@ const atmosphericLighting = {
         return 1 + 2 * kind + this.ownerLight(hex, free)
     },
     // The owner's part of shownLightValue (hex known): none with the cell layer (free, ownerFree), whose sprites hold the
-    // owner colour and the territory glow (Grid.cellLayerKey), so a capture leaves the light state as it is.
+    // owner colour (Grid.cellLayerKey), so a capture leaves the light state as it is; else 8 for an owned cell, whatever its
+    // owner (TASK-1744: no territory glow, so only whether the cell is owned, unlit, matters to the light map).
     ownerLight(hex, free = this.ownerFree()) {
-        return !free && hex.playerColor && hex.player?.color ? 8 * (hex.playerColor + 1) : 0
+        return !free && hex.playerColor && hex.player?.color ? 8 : 0
     },
     // TASK-1314: whether board (the game's) is drawn with the cell layer (Grid.liveCellLayer, Grid.cellLayerOn). Then the
     // light state holds no owner: the light map is not rebuilt or patched for a capture; the per-cell sprites of the cell
-    // layer hold each cell's owner colour and the territory glow on it (their key: the owners whose glow reaches the cell,
-    // Grid.cellLayerKey), rendered with a light map brought up to the owners now (syncOwners) when a variant is new.
+    // layer hold each cell's owner colour (Grid.cellLayerKey), rendered with a light map brought up to the owned cells now
+    // (syncOwners) when a variant is new (TASK-1744: only a cell becoming owned or neutral changes it, not a capture).
     ownerFree(board = typeof grid !== 'undefined' ? grid : null) {
         return typeof Grid !== 'undefined' && Grid.liveCellLayer === true && !!board?.cellLayerOn?.()
     },
-    // The owners the light map draws (collect's cells' owner: the territory glow and the stone clip): per cell (lightState's
-    // order, after basis.r) 0, or the owner colour of an owned cell collect lists, or with the cell layer -1 for a known
-    // fogged cell (collect leaves it out), in a reused array.
+    // The owners the light map draws (collect's cells' owner: the stone clip, TASK-1744: no territory glow): per cell
+    // (lightState's order, after basis.r) 0, or 1 for an owned cell collect lists (whichever owner), or with the cell layer
+    // -1 for a known fogged cell (collect leaves it out), in a reused array.
     ownerState(board) {
         const w = board.arr.length, h = w ? board.arr[0].length : 0
         let state = this.ownerStateScratch
@@ -480,29 +475,22 @@ const atmosphericLighting = {
         return state
     },
     // A cell's ownerState entry (as collect: in view, known, no map edge; the board's own hexagon, the cell layer being off
-    // for an observed board).
+    // for an observed board): 1 owned (whichever owner, TASK-1744), else 0.
     ownerValue(board, cell) {
         if (!otherSettings.atmosphericVisuals) return 0
         const {x, y} = cell.coord, hex = cell.hexagon
         if (isFogOfWar && !board.fogOfWar[x][y] || hex.unknown || cell.building?.isMapEdge) return 0
-        return hex.playerColor && hex.player?.color ? hex.playerColor : 0
-    },
-    // The reach (world units) of the territory glow of an owner colour (0: none): TERRITORY's, the cool spill's for an owner
-    // bluer than red (territoryGlow).
-    glowReach(colour) {
-        if (!(colour > 0)) return 0
-        const owner = typeof players !== 'undefined' ? players[colour]?.color : null, {reach, cool} = this.TERRITORY
-        return Math.max(reach, !owner || cool && (cool.map || cool.gain) && owner.b > owner.r ? cool.reach : 0) * basis.r
+        return hex.playerColor && hex.player?.color ? 1 : 0
     },
     // With the cell layer (ownerFree): the world rectangles where the light map's owners (mapOwners) differ from the
-    // board's, each cell's hexagon or its glow's reach then and now (as Grid.surfaceCacheChangeRects finds a light change).
+    // board's, each cell's hexagon (as Grid.surfaceCacheChangeRects finds a light change).
     ownerRects(board) {
         const now = this.ownerState(board), was = this.mapOwners, rects = [], h = board.arr.length ? board.arr[0].length : 0
         if (!was || was.length !== now.length) return null
         for (let k = 1; k < now.length; ++k) {
             if (was[k] === now[k]) continue
             const i = Math.floor((k - 1) / h), c = board.arr[i][k - 1 - i * h].hexagon.calcPos()
-            const reach = Math.max(1.1 * basis.r, this.glowReach(was[k]), this.glowReach(now[k]))
+            const reach = 1.1 * basis.r
             rects.push({x0: c.x - reach, y0: c.y - reach, x1: c.x + reach, y1: c.y + reach})
         }
         return rects
@@ -807,7 +795,6 @@ const atmosphericLighting = {
     },
     // owners: the ownerState the map was drawn with (mapOwners).
     finishLightMap(board, key, scale, owners) {
-        this.prewarmGlows(board)
         this.mapState = this.lightState(board).slice()
         this.mapOwners = owners
         this.mapKey = key
@@ -1215,18 +1202,15 @@ const atmosphericLighting = {
     // build's drawing in steps (a generator; each yield ends one): the same calls in the same order on the same canvases, so
     // a light map built a step a task between frames (stepLightMap) has a whole build's pixels. A step draws at most about
     // two of the map's (at most maxPixels) rasters over it, one of them blended.
-    MAP_STEP_PIXELS: 1.25e6,
     // TASK-1518: fine (stepLightMap): more steps of the same calls in the same order (the same pixels): the stone's path traced
     // MAP_PATH_STEP_CELLS hexagons a step (the context's path, nothing else drawing on these canvases between the steps), its
-    // clip and fill a step, the glows MAP_FINE_STEP_PIXELS a step and the lamps' spill MAP_SPILL_STEP_SOURCES a step: a step
+    // clip and fill a step and the lamps' spill MAP_SPILL_STEP_SOURCES a step: a step
     // of build was ~25-60 ms on the user's desktop. (A band of rows a step is not the same: a band clip with the stone's
     // path clip makes Chromium rasterize that path's edges differently.)
     MAP_PATH_STEP_CELLS: 400,
-    MAP_FINE_STEP_PIXELS: 1.5e5,
     MAP_SPILL_STEP_SOURCES: 8,
     *buildSteps({cells, sources}, bounds, scale, inPlace = false, fine = false) {
         const target = inPlace && inPlace !== true ? inPlace : null
-        const stepPixels = fine ? this.MAP_FINE_STEP_PIXELS : this.MAP_STEP_PIXELS
         // The stone's hexagons as ctx's path (hexPath), in steps when fine.
         const self = this
         const tracePath = function* (ctx, list) {
@@ -1265,23 +1249,8 @@ const atmosphericLighting = {
         g.fillStyle = this.keyGradient(g, bounds, 'ambient')
         g.fill()
         yield RASTER_STEP
-        // Territory glow: each owned tile tints the stone around it with its colour.
+        // (TASK-1744: no territory glow: an owned tile's colour does not tint the stone round it.)
         g.globalCompositeOperation = 'multiply'
-        // A step ends after MAP_STEP_PIXELS of glow squares.
-        const glowPixels = spill => (2 * spill.reach * basis.r * scale) ** 2
-        let pixels = 0
-        for (const {pos, owner} of cells) {
-            if (!owner) continue
-            if (this.territoryGlow(g, pos, this.TERRITORY, owner)) pixels += glowPixels(this.TERRITORY)
-            // A cool colour shows far over the warm stone, so it also spills wide (TERRITORY.cool).
-            if (this.TERRITORY.cool?.map && this.territoryGlow(g, pos, this.TERRITORY.cool, owner, 'map'))
-                pixels += glowPixels(this.TERRITORY.cool)
-            if (pixels >= stepPixels) {
-                yield RASTER_STEP
-                pixels = 0
-            }
-        }
-        yield RASTER_STEP
         // The cool sky fill along the far edges and the shade between the key light's shafts, in one raster (boardLayers).
         const layers = this.boardLayers(bounds)
         if (fine)
@@ -1306,67 +1275,13 @@ const atmosphericLighting = {
         k.fillStyle = this.keyGradient(k, bounds, 'gain')
         k.fill()
         yield RASTER_STEP
-        // The key light's shafts and the rim's lift, in one raster (boardLayers), and the cool territories' lift: added.
+        // The key light's shafts and the rim's lift, in one raster (boardLayers): added.
         k.globalCompositeOperation = 'lighter'
         k.drawImage(layers.lift, bounds.left, bounds.top, bounds.right - bounds.left, bounds.bottom - bounds.top)
-        yield RASTER_STEP
-        if (this.TERRITORY.cool?.gain) {
-            pixels = 0
-            for (const {pos, owner} of cells) {
-                if (!owner) continue
-                if (this.territoryGlow(k, pos, this.TERRITORY.cool, owner, 'gain') &&
-                        (pixels += glowPixels(this.TERRITORY.cool)) >= stepPixels) {
-                    yield RASTER_STEP
-                    pixels = 0
-                }
-            }
-        }
         yield RASTER_STEP
         k.globalCompositeOperation = 'lighten'
         yield* spill(k, 'gain')
         k.restore()
-    },
-    // An owned tile's glow on the stone round it, a radial gradient over reach (hex radii) with stops
-    // [t, alpha]: its colour mixed towards white (mix), or for a cool spill part (map: multiply colour,
-    // gain: lift colour) that colour at alpha times how much bluer than red the owner is.
-    // fill false only makes its gradient (prewarmGlows). Returns whether it filled.
-    territoryGlow(g, pos, {reach: radii, mix: amount, alpha = 1, stops = [[0, 1], [0.45, 0.55], [1, 0]], ...spill}, owner, part, fill = true) {
-        const strength = part ? alpha * Math.max(0, owner.b - owner.r) / 255 : alpha
-        if (!strength) return false
-        const mix = c => Math.round(c + (255 - c) * amount), reach = radii * basis.r
-        // A clipped redraw (updateMapRegion) skips the glows that do not reach its clip window.
-        const w = fill && this.clipWindow
-        if (w && (pos.x + reach < w.x0 || pos.x - reach > w.x1 || pos.y + reach < w.y0 || pos.y - reach > w.y1)) return false
-        const color = part ? spill[part].join(',') : `${mix(owner.r)},${mix(owner.g)},${mix(owner.b)}`
-        const colors = stops.map(([t, a]) => t + ':' + `rgba(${color},${+(a * strength).toFixed(4)})`)
-        // Centred on the origin and drawn moved to the cell: one gradient a colour and reach, not one a cell, so a patch
-        // of the light map uncovering or capturing a cell makes none (Grid.patchSurfaceCache, Grid.patchLitView).
-        g.fillStyle = this.gradient(g, 'glow,' + reach + ',' + colors.join(';'), () => {
-            const glow = g.createRadialGradient(0, 0, 0, 0, 0, reach)
-            for (const [t, a] of stops) glow.addColorStop(t, `rgba(${color},${+(a * strength).toFixed(4)})`)
-            return glow
-        })
-        if (!fill) return false
-        g.save()
-        g.translate(pos.x, pos.y)
-        g.fillRect(-reach, -reach, 2 * reach, 2 * reach)
-        g.restore()
-        return true
-    },
-    // The territory glow gradients in every player's colour (one a colour, part and reach: territoryGlow), made with the
-    // light map's whole build (its canvases' contexts), so a capture later reuses them instead of making one.
-    prewarmGlows(board) {
-        const owners = (typeof players !== 'undefined' ? players : []).slice(1).map(p => p?.color).filter(Boolean)
-        if (!this.map || !this.gain || !owners.length || !board.arr.length) return
-        const cool = this.TERRITORY.cool, key = basis.r + '|' + owners.map(o => o.r + ',' + o.g + ',' + o.b).join(';')
-        if (this.prewarmed && this.prewarmed.map === this.map && this.prewarmed.key === key) return
-        const g = this.map.getContext('2d'), k = this.gain.getContext('2d'), pos = {x: 0, y: 0}
-        for (const owner of owners) {
-            this.territoryGlow(g, pos, this.TERRITORY, owner, undefined, false)
-            if (cool?.map) this.territoryGlow(g, pos, cool, owner, 'map', false)
-            if (cool?.gain) this.territoryGlow(k, pos, cool, owner, 'gain', false)
-        }
-        this.prewarmed = {map: this.map, key}
     },
     // The BEAMS gain over the board bounds, in a small raster built once per bounds size, with the
     // shade between the shafts (beamShade, its multiply colour) built alongside.

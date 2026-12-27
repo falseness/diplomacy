@@ -278,7 +278,7 @@
             if (L) {
                 for (const n of ['spillSprite', 'liftSprite', 'tileVariant']) wrap(L, n, 'sprite')
                 for (const n of ['ownedTile', 'prewarmOwnedTiles', 'tileFill']) wrap(L, n, 'owned-tiles')
-                for (const n of ['stepLightMap', 'lightMap', 'build', 'updateMapRegion', 'prewarmGlows', 'finishLightMap', 'unstashMap']) wrap(L, n, 'light-map')
+                for (const n of ['stepLightMap', 'lightMap', 'build', 'updateMapRegion', 'finishLightMap', 'unstashMap']) wrap(L, n, 'light-map')
             }
             if (G) {
                 for (const n of ['litTile', 'holdStartFrame', 'holdLoadFrame', 'stepLitView', 'queueLitTiles', 'setLitView', 'litLayerStep', 'drawLitLayerRaster', 'renderLitCellSprites']) wrap(G, n, 'lit-tiles')
@@ -420,7 +420,7 @@
             if (L) {
                 for (const n of ['tileVariant', 'stoneVariant', 'fogVariant', 'tileDetail', 'ownedTile', 'prewarmOwnedTiles']) wrap(L, n, 'tile-variants')
                 for (const n of ['spillSprite', 'liftSprite']) wrap(L, n, 'sprites')
-                for (const n of ['stepLightMap', 'lightMap', 'build', 'updateMapRegion', 'prewarmGlows', 'finishLightMap', 'unstashMap']) wrap(L, n, 'light-map')
+                for (const n of ['stepLightMap', 'lightMap', 'build', 'updateMapRegion', 'finishLightMap', 'unstashMap']) wrap(L, n, 'light-map')
             }
             if (typeof MapDepth !== 'undefined') {
                 for (const n of ['rebuild', 'buildFaces', 'ensureGeometry', 'renderUnderlay', 'createUnderlayCache', 'drawCacheRegion', 'drawUnderlay',
@@ -1440,12 +1440,12 @@
         }
         // World boxes the changed cells reach; their tiles at the camera's level.
         const changeRects = (cells) => {
-            const r = basis.r, hex = 1.1 * r, T = atmosphericLighting.TERRITORY, glow = Math.max(T.reach, T.cool?.reach || 0) * r
+            const r = basis.r, hex = 1.1 * r
             const rects = []
             for (const [i, j, kinds] of cells) {
                 const c = grid.arr[i][j].hexagon.calcPos()
                 let reach = hex
-                if (kinds.includes('o')) reach = Math.max(reach, glow)
+                // (an owner change: its hexagon alone, TASK-1744: no territory glow)
                 if (kinds.includes('l')) reach = Math.max(reach, LAMP_REACH * r)
                 // (a unit's or building's sprite stands up to a hex radius above its cell)
                 rects.push({x0: c.x - reach, y0: c.y - reach - (kinds.includes('l') ? 0 : r), x1: c.x + reach, y1: c.y + reach, fog: kinds === 'f'})
