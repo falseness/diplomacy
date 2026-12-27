@@ -132,6 +132,8 @@ const atmosphericLighting = {
     // slabs, TILE.slab); owned tiles their colour with the carved sandstone's detail (stoneVariant), under a faint sheen.
     TILE: {
         variants: 8,
+        // TASK-1743: the one variant (concept texture, else procedural slab) every neutral cell draws (neutralIndex).
+        neutral: 0,
         rasterScale: 1.5,
         // Warm tan before the light map, which keeps it near this tan across the board (KEY). TASK-1641: the grout is the
         // concept's thin dark seam between the slabs (drawGrout; was TASK-1582's bronze trim with a gold line): a dark brown
@@ -205,8 +207,8 @@ const atmosphericLighting = {
         // concept's own pixels), drawn as it is in the inset tile: textures [name, hex centre x, y (1x texture pixels),
         // corner radius rx, apothem hy (1x pixels; the concept's hexes are a little flatter than the board's, so the
         // texture is stretched to the board's hexagon)], files dir + name + '@' + level + 'x.webp' (lossless, the
-        // outside edge-extended), one level per drawn size (cellLevel). A cell's texture comes from a seeded hash of its
-        // coordinates (neutralIndex). The procedural slab (slab) is the fallback while they are not loaded (or failed).
+        // outside edge-extended), one level per drawn size (cellLevel). Every neutral cell draws texture TILE.neutral
+        // (TASK-1743, neutralIndex); a fogged cell's comes from a seeded hash of its coordinates (fogIndex). The procedural slab (slab) is the fallback while they are not loaded (or failed).
         cells: {
             dir: 'assets/atmosphere/cells/',
             levels: [1, 2, 4],
@@ -1691,9 +1693,14 @@ const atmosphericLighting = {
     neutralCount() {
         return this.cellsReady() ? this.TILE.cells.textures.length : this.TILE.variants
     },
-    // TASK-1673: a neutral (or fogged) cell's variant: a seeded hash of its coordinates (tileHash) over the concept
-    // textures; tileHash's own variant (as before) for the procedural fallback.
+    // TASK-1743: a neutral cell's variant: one texture for every neutral cell (TILE.neutral; the user's 'same neutral
+    // colour'), the concept texture's once loaded, the procedural slab's while they load.
     neutralIndex(hexagon) {
+        return this.TILE.neutral
+    },
+    // TASK-1673: a fogged cell's variant: a seeded hash of its coordinates (tileHash) over the concept textures;
+    // tileHash's own variant (as before) for the procedural fallback. TASK-1743: fogged cells only (neutralIndex).
+    fogIndex(hexagon) {
         if (!this.cellsReady()) return hexagon.tileHash % this.TILE.variants
         let h = (hexagon.tileHash ^ this.TILE.cells.seed) >>> 0
         h = Math.imul(h ^ (h >>> 16), 0x85ebca6b)
@@ -2183,7 +2190,7 @@ const atmosphericLighting = {
         if (snap) ctx.setTransform(1, 0, 0, 1, 0, 0)
         for (const hexagon of hexagons) {
             const c = hexagon.calcPos()
-            const variant = this.fogVariant(this.neutralIndex(hexagon))
+            const variant = this.fogVariant(this.fogIndex(hexagon))
             const size = variant.width / this.TILE.rasterScale
             if (!snap) {
                 ctx.drawImage(variant, c.x - size / 2, c.y - size / 2, size, size)
