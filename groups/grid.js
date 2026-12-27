@@ -3168,7 +3168,7 @@ class Grid extends SpritesGroup {
                 else if (!observing && cell.unit.constructor === Empty && cell.building instanceof Nature &&
                         this.isCacheableBuilding(cell.building) &&
                         this.getEntityBodyImageName(cell.building) === cell.building.name &&
-                        !atmosphericLighting.emitsLight(cell.building)) {
+                        !atmosphericLighting.isLampBuilding(cell.building)) {
                     inert[index] = this.isOverlayCell(cell) ? 4 : 3
                     inertUnits[index] = cell.unit
                     inertBuildings[index] = cell.building
@@ -4039,20 +4039,29 @@ class Grid extends SpritesGroup {
         const found = this.surfaceCacheChangeRects(changes)
         if (!found)
             return refuse('lamp or portal')
-        const inner = this.patchRegion(found, atmosphericLighting.mapPixel(scale), (x, y) => ({x: (x - b.left) * scale, y: (y - b.top) * scale}), W, H)
+        const texel = atmosphericLighting.mapPixel(scale), at = (x, y) => ({x: (x - b.left) * scale, y: (y - b.top) * scale})
+        const m = Math.max(SURFACE_PATCH_MARGIN_MIN, Math.ceil(SURFACE_PATCH_MARGIN * scale))
         // TASK-1626: a region within SURFACE_PATCH_SMALL_PIXELS is patched whatever its share of the cache (a small board's
         // cache: one changed cell's hexagon, sprites, shadows and glow were a fifth of tutorial-6's, a step's few a half).
-        if (!inner || inner.w * inner.h > SURFACE_PATCH_MAX_AREA * W * H && inner.w * inner.h > SURFACE_PATCH_SMALL_PIXELS)
+        const tooBig = area => area > SURFACE_PATCH_MAX_AREA * W * H && area > SURFACE_PATCH_SMALL_PIXELS
+        let inner = this.patchRegion(found, texel, at, W, H), parts = null
+        // TASK-1746 (Grid.patchParts): changes far apart (the goldmines all opening on one round, lamps across the board) whose
+        // one region is too big are patched as separate parts (patchParts) when those together are not.
+        if (inner && tooBig(inner.w * inner.h) && Grid.patchParts) {
+            parts = this.patchParts(found, texel, at, W, H, m)
+            inner = parts.length ? Grid.rectsBox(parts.map(q => q.inner)) : null
+        }
+        if (!inner || tooBig(parts ? parts.reduce((s, q) => s + q.inner.w * q.inner.h, 0) : inner.w * inner.h))
             return refuse('area')
         if (found.light.length && !this.withMapAt(scale, () => atmosphericLighting.canUpdateMapRegion(this, scale, this.surfaceCacheLighting)))
             return refuse('light map')
-        const m = Math.max(SURFACE_PATCH_MARGIN_MIN, Math.ceil(SURFACE_PATCH_MARGIN * scale))
         const outer = pixelRect(inner.x - m, inner.y - m, inner.x + inner.w + m, inner.y + inner.h + m, W, H)
         const buffer = this.surfacePatchBuffer
         if (!buffer || buffer.width !== W || buffer.height !== H || buffer.gradientSource !== canvas.getContext('2d'))
             return refuse('buffer')
         const next = this.surfacePatchJob = {canvas, buffer, geometry, left: b.left, top: b.top, scale, inner, outer,
             window: clipWindowOf(outer, W, H, b.left, b.top, scale, 1.05 * basis.r), light: found.light, boxes: found.cells,
+            parts: parts && parts.map(q => ({inner: q.inner, outer: q.outer, window: clipWindowOf(q.outer, W, H, b.left, b.top, scale, 1.05 * basis.r)})),
             changed: changes.slice(), sprites: found.sprites, lighting: this.surfaceCacheLighting, cells: changes.length,
             step: 0, ran: null, state: [], overlayCells: [],
             build: {canvas: buffer, ctx: buffer.getContext('2d'), geometry, left: b.left, top: b.top, stage: 0, lit: false,
@@ -4070,6 +4079,46 @@ class Grid extends SpritesGroup {
         const p1 = at(Math.max(...boxes.map(r => r.x1)), Math.max(...boxes.map(r => r.y1)))
         const x0 = Math.floor(p0.x) - 2, y0 = Math.floor(p0.y) - 2, x1 = Math.ceil(p1.x) + 2, y1 = Math.ceil(p1.y) + 2
         return W === Infinity ? {x: x0, y: y0, w: x1 - x0, h: y1 - y0} : pixelRect(x0, y0, x1, y1, W, H)
+    }
+    // TASK-1746: patchRegion's region as separate parts: each world rectangle found made a pixel box as patchRegion makes the
+    // one (the light's grown by texel, 2 pixels round), the boxes whose outer boxes (grown by margin pixels, the patch's clip)
+    // meet merged into one, until no two parts' outer boxes meet, so each pixel of the patch buffer is drawn under one part's
+    // clip (a stage drawn twice over the same pixels would blend twice). [{region (the box uncut), inner (cut to the W x H
+    // canvas), outer (inner grown by margin, cut)}], the parts off the canvas left out. One part when all the boxes are near.
+    patchParts(found, texel, at, W, H, margin) {
+        const boxes = [...found.cells, ...found.light.map(r => ({x0: r.x0 - texel, y0: r.y0 - texel, x1: r.x1 + texel, y1: r.y1 + texel}))]
+        const parts = boxes.map(r => {
+            const p0 = at(r.x0, r.y0), p1 = at(r.x1, r.y1)
+            return {x0: Math.floor(p0.x) - 2, y0: Math.floor(p0.y) - 2, x1: Math.ceil(p1.x) + 2, y1: Math.ceil(p1.y) + 2}
+        })
+        const near = (a, b) => a.x0 < b.x1 + 2 * margin && b.x0 < a.x1 + 2 * margin && a.y0 < b.y1 + 2 * margin && b.y0 < a.y1 + 2 * margin
+        for (let merged = true; merged;) {
+            merged = false
+            for (let i = 0; i < parts.length && !merged; ++i)
+                for (let j = i + 1; j < parts.length; ++j) {
+                    if (!near(parts[i], parts[j]))
+                        continue
+                    const a = parts[i], q = parts[j]
+                    parts[i] = {x0: Math.min(a.x0, q.x0), y0: Math.min(a.y0, q.y0), x1: Math.max(a.x1, q.x1), y1: Math.max(a.y1, q.y1)}
+                    parts.splice(j, 1)
+                    merged = true
+                    break
+                }
+        }
+        const out = []
+        for (const q of parts) {
+            const inner = pixelRect(q.x0, q.y0, q.x1, q.y1, W, H)
+            if (!inner)
+                continue
+            out.push({region: {x: q.x0, y: q.y0, w: q.x1 - q.x0, h: q.y1 - q.y0}, inner,
+                outer: pixelRect(inner.x - margin, inner.y - margin, inner.x + inner.w + margin, inner.y + inner.h + margin, W, H)})
+        }
+        return out
+    }
+    // The pixel rectangle {x, y, w, h} holding rects (each {x, y, w, h}).
+    static rectsBox(rects) {
+        const x0 = Math.min(...rects.map(r => r.x)), y0 = Math.min(...rects.map(r => r.y))
+        return {x: x0, y: y0, w: Math.max(...rects.map(r => r.x + r.w)) - x0, h: Math.max(...rects.map(r => r.y + r.h)) - y0}
     }
     // The patch buffer of the surface cache (patchSurfaceCache): a canvas of the cache's size drawing with its gradients,
     // made (or resized) with the cache between frames, with the first stage run once ahead as on a new cache canvas
@@ -4117,24 +4166,27 @@ class Grid extends SpritesGroup {
     }
     // A stage of the patch on its buffer, clipped to the region with its margin, at the cache's transform (the first stage
     // sets it as a build's does; the others get the same calls).
+    // TASK-1746: a patch of parts (job.parts, patchParts) draws the stage under each part's clip in turn (their outer boxes apart).
     drawSurfacePatchStage(job, stage) {
-        const ctx = job.build.ctx, {outer, scale} = job
-        ctx.save()
-        ctx.setTransform(1, 0, 0, 1, 0, 0)
-        ctx.beginPath()
-        ctx.rect(outer.x, outer.y, outer.w, outer.h)
-        ctx.clip()
-        ctx.beginPath()
-        if (stage !== SURFACE_CACHE_STAGES[0]) {
-            ctx.scale(scale, scale)
-            ctx.translate(-job.left, -job.top)
-        }
-        atmosphericLighting.clipWindow = job.window
-        try {
-            stage(this, job.build)
-        } finally {
-            atmosphericLighting.clipWindow = null
-            ctx.restore()
+        const ctx = job.build.ctx, {scale} = job
+        for (const {outer, window} of job.parts || [job]) {
+            ctx.save()
+            ctx.setTransform(1, 0, 0, 1, 0, 0)
+            ctx.beginPath()
+            ctx.rect(outer.x, outer.y, outer.w, outer.h)
+            ctx.clip()
+            ctx.beginPath()
+            if (stage !== SURFACE_CACHE_STAGES[0]) {
+                ctx.scale(scale, scale)
+                ctx.translate(-job.left, -job.top)
+            }
+            atmosphericLighting.clipWindow = window
+            try {
+                stage(this, job.build)
+            } finally {
+                atmosphericLighting.clipWindow = null
+                ctx.restore()
+            }
         }
     }
     // The patch's last step: its region copied from the buffer into the cache, which now holds the patch's board state.
@@ -4144,22 +4196,25 @@ class Grid extends SpritesGroup {
         // patchSurfaceCache.)
         const texel = atmosphericLighting.mapPixel(job.scale), m = 2 / job.scale
         const rects = Grid.patchBoxCarry ? [...job.boxes, ...job.light.map(q => ({x0: q.x0 - texel, y0: q.y0 - texel, x1: q.x1 + texel, y1: q.y1 + texel}))]
-            .map(q => ({x: q.x0 - m, y: q.y0 - m, w: q.x1 - q.x0 + 2 * m, h: q.y1 - q.y0 + 2 * m})) : this.cacheWorldRects([job.inner])
+            .map(q => ({x: q.x0 - m, y: q.y0 - m, w: q.x1 - q.x0 + 2 * m, h: q.y1 - q.y0 + 2 * m})) : this.cacheWorldRects(job.parts ? job.parts.map(q => q.inner) : [job.inner])
         this.carryCacheSectors(rects, () => this.finishSurfacePatchNow(job))
     }
     finishSurfacePatchNow(job) {
         // TASK-1627: what the frames showed of the region kept for the fade (startPatchFade).
         this.startPatchFade(job)
         // The region copied (with the cell layer, as its cells' variants are taken again: prepareSurfaceCellLayer).
-        this.prepareSurfaceCellLayer(job.canvas, job.geometry, job.left, job.top, job.inner,
-            () => copyCanvasRect(job.buffer, job.canvas, job.inner))
+        // (TASK-1746: a patch of parts copies and re-splits each part's region in turn)
+        for (const {inner} of job.parts || [job])
+            this.prepareSurfaceCellLayer(job.canvas, job.geometry, job.left, job.top, inner,
+                () => copyCanvasRect(job.buffer, job.canvas, inner))
         this.surfaceCacheLit = job.build.lit
         SURFACE_STATE_FIELDS.forEach((name, k) => { this[name] = job.state[k] })
         this.surfacePatchJob = undefined
         ++this.surfaceCacheRevision
         ++this.surfaceCachePatches
-        this.surfaceCachePatchPixels += job.inner.w * job.inner.h
-        this.lastSurfacePatch = {inner: job.inner, outer: job.outer, cells: job.cells, light: job.light.length}
+        this.surfaceCachePatchPixels += job.parts ? job.parts.reduce((s, q) => s + q.inner.w * q.inner.h, 0) : job.inner.w * job.inner.h
+        this.lastSurfacePatch = {inner: job.inner, outer: job.outer, cells: job.cells, light: job.light.length,
+            parts: job.parts ? job.parts.map(q => q.inner) : null}
         this.surfaceCacheChecked = performance.now()
         this.surfaceCacheDirty = false
     }
@@ -4209,7 +4264,10 @@ class Grid extends SpritesGroup {
             if (keptLamp !== lampKind(now)) {
                 if (!Grid.lampPatches)
                     return null
-                (lampCells ||= []).push({i, j, c, was, now})
+                // (TASK-1746: a statement of its own: led by '(' it continued 'return null' above, as a call of null inside the
+                // if, so no lamp's reach was ever added)
+                lampCells ||= []
+                lampCells.push({i, j, c, was, now})
             }
             const before = buildings[index] || inertBuildings[index]
             for (const [building, shown] of [[before, [images[index], natureNames[index] && cachedImages[natureNames[index]]]],
@@ -4260,10 +4318,20 @@ class Grid extends SpritesGroup {
     // the change of light reaches.
     lampReachRects(lampCells, lampKind, sources) {
         const L = atmosphericLighting, r = basis.r, h = this.arr[0].length, lighting = this.surfaceCacheLighting
-        const spill = Math.max(...L.SPILL.map(l => Math.max(Math.abs(l.dx || 0) + l.rx, Math.abs(l.dy || 0) + l.ry))) * r + r
+        // TASK-1746: round each lamp the rectangle of its spill sprites then and now (spillSprite: its kind's layers' extent, as
+        // drawSpill draws it about the lamp's centre), with 2 hex radii round the centre (its sprite's lamp overlay and bloom),
+        // not a square of the widest layer's reach plus a radius on every side (twice the area: a lamp turned on or off at the
+        // default zoom then took a third of the camera canvas, over a lit view patch's LIT_PATCH_MAX_AREA, and dropped the view).
         const cells = [], light = []
-        for (const {c} of lampCells) {
-            const q = {x0: c.x - spill, y0: c.y - spill, x1: c.x + spill, y1: c.y + spill}
+        for (const {c, was, now} of lampCells) {
+            const q = {x0: c.x - 2 * r, y0: c.y - 2 * r, x1: c.x + 2 * r, y1: c.y + 2 * r}
+            for (const kind of new Set([lampKind(was), lampKind(now)])) {
+                if (!kind)
+                    continue
+                const sprite = L.spillSprite('map', L.LAMP_KINDS[kind])
+                q.x0 = Math.min(q.x0, c.x + sprite.left); q.y0 = Math.min(q.y0, c.y + sprite.top)
+                q.x1 = Math.max(q.x1, c.x + sprite.left + sprite.width); q.y1 = Math.max(q.y1, c.y + sprite.top + sprite.height)
+            }
             light.push(q)
             cells.push({...q})
         }
@@ -6815,7 +6883,7 @@ class Grid extends SpritesGroup {
         // (only while a turn playback runs: a patch after the player's own action, at rest, swaps at once as before; TASK-1288's
         // tolerance check compares that frame with a whole rebuild right after it)
         if (!Grid.patchFades || this !== grid || typeof document === 'undefined' || typeof turnPlaybackView === 'undefined' ||
-                !turnPlaybackView.active || !job.inner || !job.inner.w || !job.inner.h)
+                !turnPlaybackView.active || !job.inner || !job.inner.w || !job.inner.h || job.parts)
             return
         const {inner, scale, left, top} = job
         const shown = this.surfaceCache.cellLayered && !this.surfaceSplitJob && this.surfaceCacheShown || this.surfaceCache
@@ -8992,15 +9060,26 @@ class Grid extends SpritesGroup {
             return refuse('lamp or portal')
         const cw = rest.canvas.width, ch = rest.canvas.height, lighting = view.state[0]
         const at = (x, y) => ({x: x * view.a + rest.e, y: y * view.d + rest.f})
-        const region = changes.length ? this.patchRegion(found, L.mapPixel(), at, Infinity, Infinity) : null
-        const inner = region && pixelRect(region.x, region.y, region.x + region.w, region.y + region.h, cw, ch)
-        if (inner && inner.w * inner.h > LIT_PATCH_MAX_AREA * cw * ch)
+        const m = LIT_PATCH_MARGIN
+        let region = changes.length ? this.patchRegion(found, L.mapPixel(), at, Infinity, Infinity) : null
+        let inner = region && pixelRect(region.x, region.y, region.x + region.w, region.y + region.h, cw, ch), parts = null
+        // TASK-1746 (Grid.patchParts): changes far apart on the canvas as separate parts (patchParts) when the one region is too big.
+        if (inner && inner.w * inner.h > LIT_PATCH_MAX_AREA * cw * ch && Grid.patchParts) {
+            parts = this.patchParts(found, L.mapPixel(), at, cw, ch, m)
+            inner = parts.length ? Grid.rectsBox(parts.map(q => q.inner)) : null
+            if (!parts.length)
+                parts = null
+        }
+        if (inner && (parts ? parts.reduce((s, q) => s + q.inner.w * q.inner.h, 0) : inner.w * inner.h) >
+                (parts && parts.length > 1 ? LIT_PATCH_PARTS_MAX_AREA : LIT_PATCH_MAX_AREA) * cw * ch)
             return refuse('area')
         if (found.light.length && !L.canUpdateMapRegion(this, undefined, lighting))
             return refuse('light map')
-        const m = LIT_PATCH_MARGIN
         const outer = inner && pixelRect(inner.x - m, inner.y - m, inner.x + inner.w + m, inner.y + inner.h + m, cw, ch)
+        const view0 = {e: -rest.e / view.a, f: -rest.f / view.d}
         const job = {rest, region, inner, outer, light: found.light, boxes: found.cells, changed: changes.slice(),
+            parts: parts && parts.map(q => ({region: q.region, inner: q.inner, outer: q.outer,
+                window: clipWindowOf(q.outer, cw, ch, view0.e, view0.f, view.a, 1.05 * basis.r)})),
             sprites: found.sprites, lighting, cells: changes.length, step: 0, ran: null,
             state: [], overlayCells: [], window: outer && clipWindowOf(outer, cw, ch, -rest.e / view.a, -rest.f / view.d, view.a, 1.05 * basis.r)}
         this.withLitState(job, () => this.captureSurfaceState())
@@ -9034,25 +9113,29 @@ class Grid extends SpritesGroup {
     // A part of the snapshot's drawing on the lit patch buffer: clipped to the patch's region with its margin (and two
     // pixels off the canvas, so the clip's bounds are the canvas's: buildLitRestBand), at the camera's transform as the
     // snapshot's, its clip paths and drawn cells those reaching the region.
+    // TASK-1746: a patch of parts (job.parts, patchParts) draws part under each part's clip in turn (part(g, p): p the part).
     drawLitPatch(job, view, part) {
-        const g = this.litPatchBuffer.getContext('2d'), cw = g.canvas.width, ch = g.canvas.height, {outer} = job
-        g.save()
-        g.setTransform(1, 0, 0, 1, 0, 0)
-        g.beginPath()
-        g.rect(outer.x, outer.y, outer.w, outer.h)
-        g.rect(-2, -2, 1, 1)
-        g.rect(cw + 1, ch + 1, 1, 1)
-        g.clip()
-        g.beginPath()
-        g.lineJoin = 'round'
-        g.lineCap = 'round'
-        this.setLitRestTransform(g, view, job.rest)
-        atmosphericLighting.clipWindow = job.window
-        try {
-            part(g)
-        } finally {
-            atmosphericLighting.clipWindow = null
-            g.restore()
+        const g = this.litPatchBuffer.getContext('2d'), cw = g.canvas.width, ch = g.canvas.height
+        for (const p of job.parts || [job]) {
+            const {outer} = p
+            g.save()
+            g.setTransform(1, 0, 0, 1, 0, 0)
+            g.beginPath()
+            g.rect(outer.x, outer.y, outer.w, outer.h)
+            g.rect(-2, -2, 1, 1)
+            g.rect(cw + 1, ch + 1, 1, 1)
+            g.clip()
+            g.beginPath()
+            g.lineJoin = 'round'
+            g.lineCap = 'round'
+            this.setLitRestTransform(g, view, job.rest)
+            atmosphericLighting.clipWindow = p.window
+            try {
+                part(g, p)
+            } finally {
+                atmosphericLighting.clipWindow = null
+                g.restore()
+            }
         }
     }
     // The patch's last step: its region copied into the snapshot (none when off the canvas); the view takes the board's
@@ -9060,7 +9143,8 @@ class Grid extends SpritesGroup {
     // again one a task, LIT_TILE_PATCHED_BUDGET); the surface cache is checked next (its own patch).
     finishLitPatch(view, job) {
         if (job.inner)
-            this.prepareLitCellLayer(view, job.rest, job.inner, () => copyCanvasRect(this.litPatchBuffer, job.rest.canvas, job.inner))
+            for (const {inner} of job.parts || [job])
+                this.prepareLitCellLayer(view, job.rest, inner, () => copyCanvasRect(this.litPatchBuffer, job.rest.canvas, inner))
         SURFACE_STATE_FIELDS.forEach((name, k) => { view.state[k] = job.state[k] })
         view.rebuilds = atmosphericLighting.rebuilds
         view.mapScale = atmosphericLighting.mapScale
@@ -9073,7 +9157,8 @@ class Grid extends SpritesGroup {
             const grow = 4 * LIT_EDGE_BLOCK, ox = Math.round(job.rest.e - view.e), oy = Math.round(job.rest.f - view.f)
             for (const [key, tile] of view.tiles) {
                 const [u, v] = key.split(',').map(Number), x = u * LIT_TILE + ox, y = v * LIT_TILE + oy
-                if (reached ? reached.has(key) : x < r.x + r.w + grow && x + LIT_TILE > r.x - grow && y < r.y + r.h + grow && y + LIT_TILE > r.y - grow) {
+                const meets = q => x < q.x + q.w + grow && x + LIT_TILE > q.x - grow && y < q.y + q.h + grow && y + LIT_TILE > q.y - grow
+                if (reached ? reached.has(key) : job.parts ? job.parts.some(p => meets(p.region)) : meets(r)) {
                     view.tiles.delete(key)
                     this.releaseLitTile(tile)
                     view.patchedTiles = true
@@ -9082,7 +9167,8 @@ class Grid extends SpritesGroup {
         }
         view.patch = undefined
         ++this.litPatches
-        this.lastLitPatch = {inner: job.inner, outer: job.outer, cells: job.cells, light: job.light.length}
+        this.lastLitPatch = {inner: job.inner, outer: job.outer, cells: job.cells, light: job.light.length,
+            parts: job.parts ? job.parts.map(q => q.inner) : null}
         this.surfaceCacheDirty = true
     }
     // The lit patch buffer for the finished snapshot rest (patchLitView): a canvas of its size drawing with the lit canvases'
@@ -14543,6 +14629,9 @@ const SURFACE_PATCH_MARGIN = 128
 const SURFACE_PATCH_MARGIN_MIN = 32
 // false: every change rebuilds the whole cache, as before patches (tests compare a patched cache with a whole build).
 Grid.surfacePatching = true
+// TASK-1746: a patch whose one region is too big (changes far apart: the goldmines all opening on one round) is drawn as
+// separate parts (Grid.patchParts) when those together are within the area; false: rebuilt / the lit view dropped as before.
+Grid.patchParts = true
 // TASK-1313 (on since TASK-1316, with atmospheric visuals): true keeps the cells' tiles, owner colours and fog out of the
 // surface cache and the lit view's rest snapshot, in a cell layer of per-cell variant sprites added over them
 // (Grid.splitCellLayer, refreshCellLayer). With it the light state holds no owner (TASK-1314,
@@ -15778,8 +15867,8 @@ const LIT_PATCH_STEPS = [
         mapDepth.drawAtmosphericShadow(g, grid)
     }),
     ...LIT_SCENE_PARTS.map(part => (grid, job, view) => grid.drawLitPatch(job, view, g => part(grid, g))),
-    ...['map', 'gain'].map(light => (grid, job, view) => grid.drawLitPatch(job, view, g =>
-        atmosphericLighting.drawRows(g, grid, job.outer.y, job.outer.y + job.outer.h, light))),
+    ...['map', 'gain'].map(light => (grid, job, view) => grid.drawLitPatch(job, view, (g, p) =>
+        atmosphericLighting.drawRows(g, grid, p.outer.y, p.outer.y + p.outer.h, light))),
     (grid, job, view) => grid.finishLitPatch(view, job)
 ]
 // TASK-1316: the largest part of the canvas a band of a lit layer job's region spans (Grid.planLitLayerJob); each of its
@@ -15816,6 +15905,9 @@ const LIT_LAYER_PARTS = [
 ]
 // The largest part of the canvas a lit view patch redraws (Grid.patchLitView); more drops the view.
 const LIT_PATCH_MAX_AREA = 0.25
+// TASK-1746: the largest part of the canvas a lit view patch of two or more separate parts (Grid.patchParts: lamps far apart
+// turning on at once, the goldmines opening on one round) redraws; more drops the view (redrawn whole, its light map built again).
+const LIT_PATCH_PARTS_MAX_AREA = 0.5
 // Device pixels round a lit view patch's region drawn on its buffer and not copied (Grid.patchLitView): the clip's edge,
 // where paths, strokes and images are drawn a little unlike unclipped, kept that far off the region.
 const LIT_PATCH_MARGIN = 32

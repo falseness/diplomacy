@@ -556,7 +556,20 @@ const atmosphericLighting = {
         for (let k = 0; k < state.length; ++k) if (stored[k] !== state[k]) return false
         return true
     },
+    // TASK-1746: whether building's lamp is lit now: a town only while it makes a unit (isPreparingUnit), a goldmine (cave
+    // mine) once open (isOpened), a demon portal always. Through lightValue / collect a lamp turning on or off changes the
+    // light state of its cell alone, so the light patch path (surfaceCacheChangeRects -> lampReachRects, updateMapRegion)
+    // redraws just its region.
     emitsLight(building) {
+        if (building.isDemonPortal || building.name === 'demonPortal') return true
+        if (building.name === 'town') return !!building.isPreparingUnit
+        if (building.name === 'goldmine') return !!building.isOpened
+        return false
+    },
+    // Whether building is a lamp building (lit or not): a town, a goldmine or a demon portal. What it is, not whether it
+    // shines now (emitsLight): drives which buildings never cast shadows or are cached as inert nature, so a lamp turning
+    // on or off changes nothing there.
+    isLampBuilding(building) {
         return building.name === 'town' || building.name === 'goldmine' || building.isDemonPortal || building.name === 'demonPortal'
     },
     // The cells whose hexagon (radius basis.r, plus 2 device pixels of antialiasing) reaches the
@@ -2674,7 +2687,7 @@ const atmosphericLighting = {
     castsShadow(board, x, y, building, cached = false) {
         return this.OBJECT_SHADOWS && building.notEmpty() && (cached || !building.killed) && !building.isInvisible && !building.isMapEdge &&
             !building.isBuildingProduction() && !board.observedBuilding(board.arr[x][y]) &&
-            !this.flatObjects.includes(building.name) && !this.emitsLight(building)
+            !this.flatObjects.includes(building.name) && !this.isLampBuilding(building)
     },
     // The world rectangle {x0, y0, x1, y1} drawShadows can draw on for a caster with sprite image at building.pos on
     // the cell centred at pos: its contact shade and its cast silhouette turned away from the strongest of the lamps
@@ -2731,7 +2744,7 @@ const atmosphericLighting = {
             const building = board.arr[x][y].building
             if (!building.notEmpty() || building.killed || building.isInvisible || building.isMapEdge ||
                 building.isBuildingProduction() || board.observedBuilding(board.arr[x][y]) ||
-                this.flatObjects.includes(building.name) || this.emitsLight(building)) continue
+                this.flatObjects.includes(building.name) || this.isLampBuilding(building)) continue
             if (axisAligned) {
                 const sx = pos.x * t.a + t.e, sy = pos.y * t.d + t.f
                 const rx = 2.5 * basis.r * t.a, ry = 2.5 * basis.r * t.d
