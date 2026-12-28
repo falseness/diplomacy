@@ -26,6 +26,9 @@ function drawMain() {
 
 // The board's frame (drawMain); true for a zoom gesture's frame (the board of the frame before it, scaled).
 function drawBoard() {
+    // TASK-1750: the ground on the GPU canvas under this one (drawGpuBoard).
+    if (typeof gpuRenderer !== 'undefined' && gpuRenderer.groundOn())
+        return drawGpuBoard(mainCtx)
     // A zoom gesture's frame: the board of the frame before it, scaled (TASK-1374); TASK-1562: from the unit sectors of the
     // levels kept (Grid.drawZoomSectors).
     if (grid.drawZoomSectors(mainCtx) || grid.drawZoomRaster(mainCtx)) {
@@ -82,6 +85,26 @@ function drawBoard() {
     }
     if (lod)
         grid.endLodFrame(mainCtx, lod)
+    return false
+}
+
+// TASK-1750 (GPU renderer trial 2/5): the board's frame with the ground on the GPU (render/gpuRenderer.js): drawn at the camera
+// every frame (no zoom raster or levels, no level-of-detail recording or held frame), the sky and the slab's shadow, underlay and
+// sides, the cells cleared for the GPU canvas under this one (gpuRenderer.cutGround), then what Grid.draw draws over the
+// ground (Grid.drawGpuBoard). False: the selection overlay follows (drawMain).
+function drawGpuBoard(ctx) {
+    if (!atmosphericBackground.opaqueOver(ctx))
+        ctx.clearRect(canvas.offset.x, canvas.offset.y, width, height)
+    atmosphericBackground.draw(ctx)
+    drawBackgroundHints(ctx)
+    ctx.lineJoin = 'round'
+    ctx.lineCap = 'round'
+    SelectionOverlay.deferred = true
+    try {
+        grid.drawGpuBoard(ctx)
+    } finally {
+        SelectionOverlay.deferred = false
+    }
     return false
 }
 
@@ -2025,6 +2048,14 @@ function drawAll() {
     // TASK-1726: an input's 'Loading…' frame: the last picture with the label (holdGameFrameForLabel).
     if (typeof gameEntryLabelHold === 'function' && gameEntryLabelHold())
         return drawHeldFrame()
+    // TASK-1750: the ground on the GPU (gpuRenderer.groundOn): every frame drawn at the camera, none held for a Canvas 2D
+    // ground cache (the holds below wait for their builds).
+    if (typeof gpuRenderer !== 'undefined' && gpuRenderer.groundOn()) {
+        drawMain()
+        drawInterface()
+        Grid.frameFinish?.()
+        return
+    }
     // TASK-1517: a zoom gesture whose raster is still made keeps the frame on screen (Grid.holdZoomFrame).
     if (typeof grid !== 'undefined' && grid?.holdZoomFrame?.())
         return drawHeldFrame()

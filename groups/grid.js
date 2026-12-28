@@ -11561,6 +11561,38 @@ class Grid extends SpritesGroup {
         }
         this.countGestureFrame()
     }
+    // TASK-1750 (render/draw.js drawGpuBoard): the board with its ground on the GPU canvas (gpuRenderer): the slab's shadow,
+    // underlay and sides, the cells cleared (gpuRenderer.cutGround), the buildings and units unlit (the light is TASK-1751's),
+    // the overlays as draw() draws them. No surface cache, lit view, levels, unit sectors or level-of-detail recording.
+    drawGpuBoard(ctx) {
+        ++this.drawSerial
+        this.lod = false
+        this.frameSurface = 'gpu'
+        this.frameStandIns = 0
+        this.unitFrame = undefined
+        this.litFrame = undefined
+        mapDepth.drawAtmosphericShadow(ctx, this)
+        mapDepth.drawUnderlay(ctx, this)
+        mapDepth.renderAtmosphericSides(ctx)
+        gpuRenderer.cutGround(ctx, this)
+        const t = ctx.getTransform()
+        this.visibleDraw = {frame: typeof Grid.frameNo === 'number' ? Grid.frameNo : undefined, t: {a: t.a, d: t.d, e: t.e, f: t.f},
+            cw: ctx.canvas.width, ch: ctx.canvas.height, surface: 'gpu'}
+        this.drawOther(ctx, 'buildings')
+        this.drawOther(ctx, 'units')
+        moveTween.draw(ctx)
+        if (typeof onlineObservation !== 'undefined')
+            onlineObservation.draw(ctx)
+        if (typeof remoteEffects !== 'undefined')
+            remoteEffects.draw(ctx)
+        this.drawLoadingCells(ctx)
+        if (this.showChanceOfWinning)
+            this.drawChanceOfWinningText(ctx)
+        this.drawCellText(ctx)
+        attackBorder.draw(ctx)
+        border.draw(ctx)
+        this.countGestureFrame()
+    }
     // One of the frames that follow a zoom input as part of its gesture (Screen.surfaceZooming, Screen.zoomGesture),
     // or a camera move (Screen.surfaceMoving).
     countGestureFrame() {
@@ -11602,6 +11634,9 @@ class Grid extends SpritesGroup {
     // is never copied. No recording (none since the last frame, or the camera moved since): no raster, the gesture's frames
     // drawn as any frame. Grid.zoomReplays false: renderZoomBoard as before.
     captureZoomRaster() {
+        // TASK-1750: the ground on the GPU: its zoom frames drawn at the camera (render/draw.js drawGpuBoard).
+        if (typeof gpuRenderer !== 'undefined' && gpuRenderer.groundOn())
+            return
         if (!Grid.zoomRasters || this !== grid || this.zoomRaster || typeof mainCanvas === 'undefined' || typeof mainCtx === 'undefined' ||
                 !this.zoomRasterSource || zoomRasterTweens())
             return
