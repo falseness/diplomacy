@@ -107,6 +107,9 @@ const gpuRenderer = {
     frame() {
         // TASK-1752: a recording no render takes is dropped (its frame was drawn by Canvas 2D or not shown).
         const closeRecording = () => { if (this.recorder) this.recorder.open = false }
+        // TASK-1753: this frame held by drawAll (holdFrame), read once whatever the path.
+        const held = this.held
+        this.held = false
         if (typeof otherSettings === 'undefined' || !otherSettings.gpuRenderer) {
             closeRecording()
             this.hide()
@@ -118,7 +121,21 @@ const gpuRenderer = {
             this.lostFrames++
             return false
         }
+        // TASK-1753: a held frame (drawAll drew nothing: holdFrame) renders nothing either, the GPU canvas showing the picture of
+        // the last drawn frame under the main canvas's overlays of that frame (a render would draw the ground at this frame's
+        // camera under them); not when the setting was just turned on (nothing drawn on it yet).
+        if (held && this.groundOn() && this.frames > 0 && this.canvas.style.display !== 'none') {
+            closeRecording()
+            this.heldFrames++
+            return false
+        }
         return this.render()
+    },
+    // TASK-1753: drawAll holds this frame (drawHeldFrame): frame() renders nothing.
+    held: false,
+    heldFrames: 0,
+    holdFrame() {
+        this.held = true
     },
     render() {
         try {

@@ -2045,7 +2045,11 @@ function drawInterfaceTo(interfaceCtx) {
 
 // TASK-1726: a held frame (nothing drawn: the last frame stays) gets a game entry's 'Loading…' when it is due and not on
 // screen yet (render/loadassets.js drawHeldEntryLabel).
+// TASK-1753: with the ground on the GPU the GPU and background canvases keep their picture too (gpuRenderer.holdFrame), so
+// the main canvas's overlays stay over the board they were drawn for.
 function drawHeldFrame() {
+    if (typeof gpuRenderer !== 'undefined')
+        gpuRenderer.holdFrame()
     if (typeof drawHeldEntryLabel === 'function')
         drawHeldEntryLabel(interfaceCtx)
 }
