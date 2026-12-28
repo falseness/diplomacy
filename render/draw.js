@@ -90,18 +90,23 @@ function drawBoard() {
 
 // TASK-1750 (GPU renderer trial 2/5): the board's frame with the ground on the GPU (render/gpuRenderer.js): drawn at the camera
 // every frame (no zoom raster or levels, no level-of-detail recording or held frame), the sky and the slab's shadow, underlay and
-// sides, the cells cleared for the GPU canvas under this one (gpuRenderer.cutGround), then what Grid.draw draws over the
-// ground (Grid.drawGpuBoard). False: the selection overlay follows (drawMain).
+// sides, then what Grid.draw draws over the ground (Grid.drawGpuBoard). False: the selection overlay follows (drawMain).
+// TASK-1752: the sky, hints, shadow, underlay and sides on the background canvas under the GPU canvas (gpuRenderer.backContext),
+// the entities on the GPU canvas (Grid.drawGpuBoard records them); the main canvas cleared (transparent over both) for the
+// overlays and the interface.
 function drawGpuBoard(ctx) {
-    if (!atmosphericBackground.opaqueOver(ctx))
-        ctx.clearRect(canvas.offset.x, canvas.offset.y, width, height)
-    atmosphericBackground.draw(ctx)
-    drawBackgroundHints(ctx)
-    ctx.lineJoin = 'round'
-    ctx.lineCap = 'round'
+    const back = gpuRenderer.backContext(ctx)
+    atmosphericBackground.draw(back)
+    drawBackgroundHints(back)
+    ctx.save()
+    ctx.setTransform(1, 0, 0, 1, 0, 0)
+    ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height)
+    ctx.restore()
+    back.lineJoin = ctx.lineJoin = 'round'
+    back.lineCap = ctx.lineCap = 'round'
     SelectionOverlay.deferred = true
     try {
-        grid.drawGpuBoard(ctx)
+        grid.drawGpuBoard(ctx, back)
     } finally {
         SelectionOverlay.deferred = false
     }
@@ -110,12 +115,18 @@ function drawGpuBoard(ctx) {
 
 // Attack animations over the board's frame on the main canvas, whether drawn, held (its snapshot is taken before them:
 // Grid.endLodFrame) or a zoom gesture's raster: an effect never makes the board draw live (TASK-1425, render/attackFx.js).
+// TASK-1752: with the entities on the GPU (gpuRenderer.entityContext: this frame records them) the effects are recorded after
+// the units pass (their canvases uploaded each frame: volatile), drawn on the GPU canvas under the main canvas's overlays.
 function drawAttackFx() {
+    const gpu = typeof gpuRenderer !== 'undefined' ? gpuRenderer.entityContext() : null
+    if (gpu)
+        gpuRenderer.entitySegment('units', true)
+    const ctx = gpu || mainCtx
     if (typeof attackFx !== 'undefined')
-        attackFx.draw(mainCtx)
+        attackFx.draw(ctx)
     // (heal animations over them the same way: render/healFx.js)
     if (typeof healFx !== 'undefined')
-        healFx.draw(mainCtx)
+        healFx.draw(ctx)
 }
 
 // Tutorial 1 ('Moving Around') shows the keyboard controls on the sky beside the board, on a desktop only:

@@ -11562,35 +11562,46 @@ class Grid extends SpritesGroup {
         this.countGestureFrame()
     }
     // TASK-1750 (render/draw.js drawGpuBoard): the board with its ground on the GPU canvas (gpuRenderer): the slab's shadow,
-    // underlay and sides, the cells cleared (gpuRenderer.cutGround; TASK-1751: their light drawn there), the buildings and units unlit,
-    // the overlays as draw() draws them. No surface cache, lit view, levels, unit sectors or level-of-detail recording.
-    drawGpuBoard(ctx) {
+    // underlay and sides, the overlays as draw() draws them. No surface cache, lit view, levels, unit sectors or level-of-detail
+    // recording.
+    // TASK-1752: the shadow, underlay and sides on the background canvas under the GPU canvas (back: gpuRenderer.backContext);
+    // the buildings, the lamps' bloom and the units pass (with the move tweens, observation and remote effects) drawn into the
+    // GPU renderer's recording context (gpuRenderer.beginEntities: its sprites, in this order, drawn on the GPU canvas, the
+    // buildings lit there); ctx (the main canvas, transparent over the board) gets the cell texts and borders.
+    drawGpuBoard(ctx, back) {
         ++this.drawSerial
-        this.lod = false
+        // TASK-1752: cells too small for their details: the entity passes draw the bodies alone, no bars or silhouettes, as
+        // draw() does in such a frame (lodTransform; drawn, not recorded and held: the GPU canvas draws every frame).
+        this.lod = this.lodTransform(ctx)
         this.frameSurface = 'gpu'
         this.frameStandIns = 0
         this.unitFrame = undefined
         this.litFrame = undefined
-        mapDepth.drawAtmosphericShadow(ctx, this)
-        mapDepth.drawUnderlay(ctx, this)
-        mapDepth.renderAtmosphericSides(ctx)
-        gpuRenderer.cutGround(ctx, this)
+        mapDepth.drawAtmosphericShadow(back, this)
+        mapDepth.drawUnderlay(back, this)
+        mapDepth.renderAtmosphericSides(back)
         const t = ctx.getTransform()
         this.visibleDraw = {frame: typeof Grid.frameNo === 'number' ? Grid.frameNo : undefined, t: {a: t.a, d: t.d, e: t.e, f: t.f},
             cw: ctx.canvas.width, ch: ctx.canvas.height, surface: 'gpu'}
-        this.drawOther(ctx, 'buildings')
-        this.drawOther(ctx, 'units')
-        moveTween.draw(ctx)
+        const entities = gpuRenderer.beginEntities(ctx)
+        gpuRenderer.entitySegment('buildings')
+        this.drawOther(entities, 'buildings')
+        gpuRenderer.entitySegment('bloom')
+        atmosphericLighting.bloom(entities, this)
+        gpuRenderer.entitySegment('units')
+        this.drawOther(entities, 'units')
+        moveTween.draw(entities)
         if (typeof onlineObservation !== 'undefined')
-            onlineObservation.draw(ctx)
+            onlineObservation.draw(entities)
         if (typeof remoteEffects !== 'undefined')
-            remoteEffects.draw(ctx)
+            remoteEffects.draw(entities)
         this.drawLoadingCells(ctx)
         if (this.showChanceOfWinning)
             this.drawChanceOfWinningText(ctx)
         this.drawCellText(ctx)
         attackBorder.draw(ctx)
         border.draw(ctx)
+        this.lod = false
         this.countGestureFrame()
     }
     // One of the frames that follow a zoom input as part of its gesture (Screen.surfaceZooming, Screen.zoomGesture),

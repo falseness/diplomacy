@@ -1,7 +1,7 @@
 {
   "format": 1,
   "algorithm": "sha256(path NUL bytes NUL ...)",
-  "rulesVersion": "58b5f4e72f43bf40f0d0dbd91f9a42ce09596a93efabc0cf615e6c1e3b03616d",
+  "rulesVersion": "85cae98e90811f9a59e979f8e4a22b35872cb812175cb525db0116a90af1571a",
   "scripts": [
     {
       "path": "options/assert.js",
@@ -150,8 +150,8 @@
     },
     {
       "path": "render/draw.js",
-      "sha256": "5c0774453ae958516adb7e20f87bf9017d32d0cb457cdb3046523665ee4804dd",
-      "bytes": 107321
+      "sha256": "69cb83c9905686af3406edb7591b76839967b00b853a69ed2dec68f20963456f",
+      "bytes": 108049
     },
     {
       "path": "interface/entityinterface.js",
@@ -310,8 +310,8 @@
     },
     {
       "path": "groups/grid.js",
-      "sha256": "fa19c66eec9ac118c47af443b717a25e73357cd1f501f7d79cb17c3993f7f570",
-      "bytes": 967903
+      "sha256": "fd887bc103b1e25e47d2cf5f2185b4aa027b575ba48898bac878e2cf046ec288",
+      "bytes": 968804
     },
     {
       "path": "sprites/entities/hpBar.js",

@@ -81,6 +81,7 @@ const gpuRenderer = {
     },
     hide() {
         if (this.canvas) this.canvas.style.display = 'none'
+        if (this.back) this.back.style.display = 'none'
     },
     // Backing store and CSS box as the main canvas's.
     fitSize() {
@@ -104,12 +105,16 @@ const gpuRenderer = {
     // One frame: nothing with the setting off (the canvas hidden); else the canvas sized, the camera followed and the
     // stage rendered, unless the context is lost (the frame is the Canvas 2D one alone).
     frame() {
+        // TASK-1752: a recording no render takes is dropped (its frame was drawn by Canvas 2D or not shown).
+        const closeRecording = () => { if (this.recorder) this.recorder.open = false }
         if (typeof otherSettings === 'undefined' || !otherSettings.gpuRenderer) {
+            closeRecording()
             this.hide()
             return false
         }
-        if (!this.ensure()) return false
+        if (!this.ensure()) return closeRecording(), false
         if (this.lost) {
+            closeRecording()
             this.lostFrames++
             return false
         }
@@ -120,12 +125,26 @@ const gpuRenderer = {
             this.fitSize()
             this.followCamera()
             // TASK-1750: the board's ground, as the frame's Canvas 2D part left it open (drawGpuBoard).
+            this.frameLight = null
             this.syncGround()
+            // TASK-1752: the frame's recorded buildings, bloom and units (drawGpuBoard, drawAttackFx), the buildings lit.
+            this.syncEntities(this.frameLight)
             this.app.renderer.render(this.app.stage)
         } catch (e) {
             return this.fail(e)
         }
         if (this.canvas.style.display === 'none') this.canvas.style.display = ''
+        // TASK-1752: the background canvas shown while frames draw on it (the ground on the GPU), else hidden.
+        // (a held frame, nothing drawn with the ground on: as it was)
+        if (this.back && (this.backUsed || !this.groundOn())) {
+            const shown = this.backUsed ? '' : 'none'
+            if (this.back.style.display !== shown) this.back.style.display = shown
+            if (this.backUsed) {
+                if (this.back.style.width !== this.canvas.style.width) this.back.style.width = this.canvas.style.width
+                if (this.back.style.height !== this.canvas.style.height) this.back.style.height = this.canvas.style.height
+            }
+        }
+        this.backUsed = false
         this.frames++
         return true
     },
@@ -152,8 +171,8 @@ const gpuRenderer = {
     },
     // TASK-1750 (GPU renderer trial 2/5): THE GROUND ON THE GPU. With the setting on and the GPU canvas up (groundOn), the board's
     // cells are drawn here and the frame's Canvas 2D part (render/draw.js drawGpuBoard) draws no ground: no surface cache, lit
-    // tiles or levels are built or drawn; it draws the sky, the slab's shadow, underlay and sides, then clears the cells'
-    // hexagons (cutGround), so this canvas under it shows there, then the buildings, units and overlays as before.
+    // tiles or levels are built or drawn; it draws the sky, the slab's shadow, underlay and sides (TASK-1752: on the background
+    // canvas under this one; the cells' outline edges antialiased by the ground shader's cover()), then the overlays.
     // The cells are meshes in the world container (the camera a container transform), one per texture: each cell a hexagon
     // whose pixels the ground shader (GROUND_FRAGMENT) paints as the Canvas 2D draw does (Grid.drawHexagons,
     // atmosphericLighting.drawGrout / drawTile): the grout fill, its core line, the lit lower lip (shifted down across the gap,
@@ -282,6 +301,8 @@ const gpuRenderer = {
         g.groutKey = key(cells, false)
         g.fogKey = key(fogCells, false)
         g.tilesKey = key(cells, true) + '|' + key(fogCells, true)
+        // TASK-1752: the stone cells (the light's clip, clipLight).
+        g.stoneKey = key(cells.filter(c => c.kind === 'neutral'), false)
         this.groundWork.cells = cells.length + fogCells.length
         return g
     },
@@ -312,6 +333,9 @@ const gpuRenderer = {
         const k = this.farAmount(), scale = canvas.scale
         // TASK-1751: the light (the sun texture and the lamps' sprites composited, syncLight).
         const light = this.syncLight(g, board)
+        // TASK-1752: the light clipped to the stone, for the buildings (syncEntities).
+        if (light) light.clipped = this.clipLight(light, g)
+        this.frameLight = light
         for (const layer of [g.tiles, g.fog])
             for (const mesh of layer.children) {
                 const u = mesh.shader.uniforms
@@ -348,6 +372,7 @@ const gpuRenderer = {
         attribute vec2 aCenter;
         attribute float aAbove;
         attribute float aLit;
+        attribute float aOpen;
         uniform mat3 projectionMatrix;
         uniform mat3 translationMatrix;
         uniform float uRadius;
@@ -356,15 +381,17 @@ const gpuRenderer = {
         varying float vAbove;
         varying vec2 vWorld;
         varying float vLit;
+        varying float vOpen;
         void main() {
-            // The hexagon's corner, pushed out two device pixels on the board's outline (a skirt: the main canvas's cut, its
-            // antialiased edge, is the board's edge there); between two drawn cells the hexagons meet exactly.
+            // The hexagon's corner, pushed out two device pixels on the board's outline (a skirt: the fragment's cover() is the
+            // antialiased edge there, TASK-1752); between two drawn cells the hexagons meet exactly.
             vec2 d = aCorner * uRadius + aPush * (2.0 / uScale);
             gl_Position = vec4((projectionMatrix * translationMatrix * vec3(aCenter + d, 1.0)).xy, 0.0, 1.0);
             vOffset = d;
             vAbove = aAbove;
             vWorld = aCenter + d;
             vLit = aLit;
+            vOpen = aOpen;
         }`,
     GROUND_FRAGMENT: `
         precision highp float;
@@ -372,6 +399,7 @@ const gpuRenderer = {
         varying float vAbove;
         varying vec2 vWorld;
         varying float vLit;
+        varying float vOpen;
         uniform sampler2D uSampler;
         uniform sampler2D uLightMap;
         uniform sampler2D uLightGain;
@@ -395,6 +423,7 @@ const gpuRenderer = {
         uniform float uLipAlpha;
         uniform vec4 uWidths;
         uniform float uLipShift;
+        uniform float uCellRadius;
         const float H = 0.8660254037844386;
         // A flat-topped hexagon's edge distance: max over its edge normals of n . d (its apothem where d is on an edge).
         float hexD(vec2 d) {
@@ -409,12 +438,26 @@ const gpuRenderer = {
         float bit(float flags, float b) {
             return mod(floor(flags / b), 2.0);
         }
+        // TASK-1752: the pixel's cover by the cell's hexagon (radius uCellRadius) across its open edges (vOpen bits 1..32:
+        // edges 0..5 with no drawn cell across: the board's outline), a box filter a device pixel wide, as Canvas 2D's
+        // antialiased hexagon fill covers them (the 2D canvas over this one no longer cuts the cells out: it is transparent there).
+        float cover(vec2 d) {
+            float R = uCellRadius * H, c = 1.0;
+            if (bit(vOpen, 1.0) > 0.5) c = min(c, clamp(0.5 - (-d.y - R) * uScale, 0.0, 1.0));
+            if (bit(vOpen, 2.0) > 0.5) c = min(c, clamp(0.5 - (d.x * H - d.y * 0.5 - R) * uScale, 0.0, 1.0));
+            if (bit(vOpen, 4.0) > 0.5) c = min(c, clamp(0.5 - (d.x * H + d.y * 0.5 - R) * uScale, 0.0, 1.0));
+            if (bit(vOpen, 8.0) > 0.5) c = min(c, clamp(0.5 - (d.y - R) * uScale, 0.0, 1.0));
+            if (bit(vOpen, 16.0) > 0.5) c = min(c, clamp(0.5 - (-d.x * H + d.y * 0.5 - R) * uScale, 0.0, 1.0));
+            if (bit(vOpen, 32.0) > 0.5) c = min(c, clamp(0.5 - (-d.x * H - d.y * 0.5 - R) * uScale, 0.0, 1.0));
+            return c;
+        }
         void main() {
             vec2 d = vOffset;
+            float cov = cover(d);
             if (uFog > 0.5) {
                 // A fogged cell: its dark grout hexagon (1.02 r: the geometry) under the fog variant (premultiplied over).
                 vec4 t = texture2D(uSampler, (uTexCenter + d * uTexScale) / uTexSize, uLodBias);
-                gl_FragColor = vec4(t.rgb + uGrout * (1.0 - t.a), 1.0);
+                gl_FragColor = vec4(t.rgb + uGrout * (1.0 - t.a), 1.0) * cov;
                 return;
             }
             // The grout and its strokes (atmosphericLighting.drawGrout): the edges of the cell's hexagon (radius r).
@@ -446,7 +489,7 @@ const gpuRenderer = {
                 vec3 gain = texture2D(uLightGain, uv).rgb;
                 col = min(vec3(1.0), col / max(vec3(1.0) - gain, vec3(0.0001)));
             }
-            gl_FragColor = vec4(col, 1.0);
+            gl_FragColor = vec4(col * cov, cov);
         }`,
     // container's meshes for list (cells with a source canvas), one per source: each cell a hexagon (aCorner: the unit
     // corner, aCenter: the cell's centre, aAbove: which of the cells above it are in the grout), fog: the fog's cells.
@@ -478,20 +521,24 @@ const gpuRenderer = {
         for (const [source, cells] of groups) {
             used.add(source)
             const texture = this.groundTexture(source)
-            const corner = [], push = [], centre = [], flags = [], lit = [], index = []
+            const corner = [], push = [], centre = [], flags = [], lit = [], openFlags = [], index = []
+            let openBits = 0
             const vertex = (c, k, q, nx, ny, a) => {
                 corner.push(corners[q][0] * k, corners[q][1] * k)
                 push.push(nx, ny)
                 centre.push(c.c.x, c.c.y)
                 flags.push(a)
                 lit.push(c.kind === 'neutral' ? 1 : 0)
+                openFlags.push(openBits)
                 return flags.length - 1
             }
             for (const c of cells) {
-                const a = fog ? 0 : above(c), v = flags.length
+                const a = fog ? 0 : above(c)
+                const open = [0, 1, 2, 3, 4, 5].map(q => !all.has(across(c, q).join(',')))
+                openBits = open.reduce((bits, o, q) => bits + (o ? 1 << q : 0), 0)
+                const v = flags.length
                 for (let q = 0; q < 6; ++q) vertex(c, radius, q, 0, 0, a)
                 index.push(v, v + 1, v + 2, v, v + 2, v + 3, v, v + 3, v + 4, v, v + 4, v + 5)
-                const open = [0, 1, 2, 3, 4, 5].map(q => !all.has(across(c, q).join(',')))
                 for (let q = 0; q < 6; ++q) {
                     if (!open[q]) continue
                     const [nx, ny] = normals[q], q1 = (q + 1) % 6
@@ -511,6 +558,7 @@ const gpuRenderer = {
                 .addAttribute('aCenter', new Float32Array(centre), 2)
                 .addAttribute('aAbove', new Float32Array(flags), 1)
                 .addAttribute('aLit', new Float32Array(lit), 1)
+                .addAttribute('aOpen', new Float32Array(openFlags), 1)
                 .addIndex(n > 65535 ? new Uint32Array(index) : new Uint16Array(index))
             const scale = source.rasterScale || T.rasterScale
             const shader = PIXI.Shader.from(this.GROUND_VERTEX, this.GROUND_FRAGMENT, {
@@ -521,7 +569,7 @@ const gpuRenderer = {
                 uFarColor: colour(trim.far.color), uLipAlpha: trim.highlight ? this.cssColor(trim.highlight).alpha : 0,
                 uWidths: [trim.shade ? trim.shadeWidth * gap : 0, trim.highlightWidth * gap, trim.far.width * gap, 0],
                 uLipShift: trim.highlightShift * gap, uLightMap: PIXI.Texture.WHITE, uLightGain: PIXI.Texture.EMPTY,
-                uLightRect: [0, 0, 1, 1], uLightOn: 0})
+                uLightRect: [0, 0, 1, 1], uLightOn: 0, uCellRadius: radius * basis.r})
             const mesh = new PIXI.Mesh(geometry, shader)
             mesh.__source = source
             container.addChild(mesh)
@@ -540,7 +588,7 @@ const gpuRenderer = {
     //    again only when the set of lit lamps changes (a town starts or ends training a unit, a mine opens: emitsLight), in
     //    the frame that shows the change;
     //  - the clip: the ground shader lights the neutral cells (aLit) and leaves owned, fogged and unknown cells unlit.
-    lightWork: {sunUploads: 0, sunBoards: 0, composites: 0, lampSprites: 0, lampTextures: 0, lit: 0, lampKey: ''},
+    lightWork: {sunUploads: 0, sunBoards: 0, composites: 0, lampSprites: 0, lampTextures: 0, lit: 0, lampKey: '', clips: 0},
     BLEND_MAX: 100,
     // The lit lamps in view (atmosphericLighting.collect's sources: in view, known, not killed, emitsLight) and their key.
     lightLamps(board) {
@@ -702,6 +750,7 @@ const gpuRenderer = {
         r.render(light.mapScene, {renderTexture: light.map, clear: true, transform})
         r.render(light.gainScene, {renderTexture: light.gain, clear: true, transform})
         ++this.lightWork.composites
+        light.composites = (light.composites || 0) + 1
     },
     dropLight(g) {
         const light = g.light
@@ -713,23 +762,578 @@ const gpuRenderer = {
         for (const s of light.spills.values()) s.texture.destroy(true)
         light.map.destroy(true)
         light.gain.destroy(true)
-    },
-    // The cells the GPU draws cleared on the frame's Canvas 2D canvas (ctx: the camera's transform), so this canvas under it
-    // shows there: the drawn known cells' hexagons and the fogged cells' grout hexagons (1.02 r), one fill.
-    cutGround(ctx, board) {
-        const g = this.prepareGround(board), key = g.groutKey + '|' + g.fogKey
-        if (!g.cut || g.cutKey !== key) {
-            g.cutKey = key
-            g.cut = new Path2D()
-            for (const c of g.cells) atmosphericLighting.hexagonPath(g.cut, c.c.x, c.c.y, basis.r)
-            for (const c of g.fogCells) atmosphericLighting.hexagonPath(g.cut, c.c.x, c.c.y, 1.02 * basis.r)
+        const clip = light.clip
+        if (clip) {
+            for (const scene of [clip.mapScene, clip.gainScene]) scene.destroy({children: true})
+            clip.map.destroy(true)
+            clip.gain.destroy(true)
         }
-        ctx.save()
-        ctx.globalCompositeOperation = 'destination-out'
-        ctx.fillStyle = '#000'
-        ctx.fill(g.cut)
-        ctx.restore()
     },
+    // TASK-1752 (GPU renderer trial 4/5): THE ENTITIES ON THE GPU. With the ground on the GPU (groundOn) the frame's canvases are,
+    // bottom to top: the background canvas (#gpuBackCanvas, Canvas 2D: the sky, hints, slab shadow, underlay and sides: backContext),
+    // this WebGL canvas (the ground, then the buildings lit, the lamps' bloom, the units, bars, silhouettes, move tweens and attack /
+    // heal effects) and the main canvas, transparent over the board (the cell texts, borders, selection and interface over it).
+    // The entities are not drawn by new code: Grid's own passes (drawOther 'buildings', atmosphericLighting.bloom, drawOther
+    // 'units', moveTween.draw, onlineObservation / remoteEffects, attackFx / healFx) draw into a recording context (recorder:
+    // a CanvasRenderingContext2D of a scratch canvas the size of the main one, every property and method forwarded), so the order
+    // is Canvas 2D's by construction and a tween or effect's sprites move each frame as its draws do:
+    //  - each drawImage of an image or canvas under a plain state (no clip, filter or shadow, image smoothing on; source-over,
+    //    multiply, screen or lighter) is a Pixi sprite of that source's texture (uploaded once per source canvas and size;
+    //    again when its contentVersion changes, and each frame an effect draws it: effect canvases are drawn into again), its
+    //    source rectangle the texture's frame, its transform the context's times the destination rectangle, its alpha
+    //    globalAlpha and its blend the composite operation (cached sprites of bars and texts: SpriteCache, which takes the
+    //    recorder for the main canvas, are drawImage calls too);
+    //  - anything else (paths, fills, strokes, texts, a drawImage under a clip or filter: an effect's arcs, a bar not yet in
+    //    SpriteCache) is drawn on the scratch canvas at the camera's transform as Canvas 2D draws it, and each run of such
+    //    calls between two sprites becomes one sprite of its device-pixel box (copied out of the scratch canvas: Canvas 2D's own
+    //    pixels), in its place in the order.
+    // The buildings are lit as Canvas 2D lights them (atmosphericLighting.draw over the terrain and buildings: the light map
+    // multiplied, its gain colour-dodged; the map neutral and the gain empty off the stone): their sprites rendered into a
+    // render texture the size of the canvas, then drawn through a shader that applies the light at each pixel's world point
+    // from the light's map and gain clipped to the stone cells (clipLight: the stone hexagons, antialiased, over a white map and
+    // an empty gain, made when the light or the cells change). The bloom (multiply, screen) and the units over that, unlit.
+    back: null,
+    backUsed: false,
+    entityWork: {frames: 0, ops: 0, images: 0, rasters: 0, uploads: 0, reuploads: 0, released: 0, fallbacks: 0, clears: 0,
+        sprites: 0, buildingOps: 0, bloomOps: 0, unitOps: 0, clips: 0},
+    ENTITY_SEGMENTS: ['buildings', 'bloom', 'units'],
+    // The background canvas's context for this frame (cleared, the main context's transform), the canvas made, sized and kept
+    // shown by this frame's render (backUsed).
+    backContext(main) {
+        if (!this.back) {
+            const view = document.createElement('canvas')
+            view.id = 'gpuBackCanvas'
+            Object.assign(view.style, {position: 'absolute', left: '0', top: '0', zIndex: '-2', pointerEvents: 'none', display: 'none'})
+            const gpu = this.canvas
+            if (gpu && gpu.parentNode) gpu.parentNode.insertBefore(view, gpu)
+            else document.body.appendChild(view)
+            this.back = view
+        }
+        const view = this.back, w = main.canvas.width, h = main.canvas.height
+        if (view.width !== w || view.height !== h) {
+            view.width = w
+            view.height = h
+        }
+        const g = view.getContext('2d')
+        if (g.reset) g.reset()
+        else {
+            g.setTransform(1, 0, 0, 1, 0, 0)
+            g.clearRect(0, 0, w, h)
+        }
+        const t = main.getTransform()
+        g.setTransform(t.a, t.b, t.c, t.d, t.e, t.f)
+        this.backUsed = true
+        return g
+    },
+    // The recording context (made once) reset for this frame: the scratch canvas cleared and sized as the main one, the main
+    // context's transform and line joins; its segments emptied.
+    beginEntities(main) {
+        const rec = this.recorder || (this.recorder = this.makeRecorder())
+        const real = rec.real, w = main.canvas.width, h = main.canvas.height
+        if (rec.scratch.width !== w || rec.scratch.height !== h) {
+            rec.scratch.width = w
+            rec.scratch.height = h
+        }
+        if (real.reset) real.reset()
+        else {
+            real.setTransform(1, 0, 0, 1, 0, 0)
+            real.clearRect(0, 0, w, h)
+        }
+        const t = main.getTransform()
+        real.setTransform(t.a, t.b, t.c, t.d, t.e, t.f)
+        real.lineJoin = main.lineJoin
+        real.lineCap = main.lineCap
+        rec.segments = {buildings: [], bloom: [], units: []}
+        rec.ops = rec.segments.buildings
+        rec.clips = [false]
+        rec.vector = false
+        rec.box = null
+        rec.path = null
+        rec.volatile = false
+        rec.rasterIndex = 0
+        rec.open = true
+        rec.frameNo = typeof Grid !== 'undefined' ? Grid.frameNo : undefined
+        return rec.context
+    },
+    // The recording context while this frame's entities are recorded (drawAttackFx draws the effects into it), else null.
+    entityContext() {
+        const rec = this.recorder
+        return rec && rec.open && (typeof Grid === 'undefined' || rec.frameNo === Grid.frameNo) ? rec.context : null
+    },
+    // The next calls go to segment name ('buildings', 'bloom', 'units'); volatile: their source canvases are uploaded again
+    // each frame (an effect's canvases are drawn into again).
+    entitySegment(name, volatile = false) {
+        const rec = this.recorder
+        if (!rec || !rec.open) return
+        this.flushVector(rec)
+        rec.ops = rec.segments[name]
+        rec.volatile = volatile
+    },
+    BLEND_OF: {'source-over': 'NORMAL', multiply: 'MULTIPLY', screen: 'SCREEN', lighter: 'ADD'},
+    // The recording context: {context (what drawing code gets), real (the scratch canvas's 2D context), scratch, ...}.
+    makeRecorder() {
+        const scratch = document.createElement('canvas'), real = scratch.getContext('2d'), self = this
+        const rec = {scratch, real, context: null, segments: null, ops: null, clips: [false], vector: false, box: null, path: null,
+            volatile: false, rasterIndex: 0, open: false}
+        const context = Object.create(null)
+        const proto = Object.getPrototypeOf(real)
+        for (let p = proto; p && p !== Object.prototype; p = Object.getPrototypeOf(p))
+            for (const key of Object.getOwnPropertyNames(p)) {
+                if (key === 'constructor' || Object.prototype.hasOwnProperty.call(context, key)) continue
+                const desc = Object.getOwnPropertyDescriptor(p, key)
+                if (desc.get || desc.set)
+                    Object.defineProperty(context, key, {get: desc.get ? () => real[key] : undefined,
+                        set: desc.set ? v => { real[key] = v } : undefined, enumerable: true, configurable: true})
+                else if (typeof desc.value === 'function')
+                    context[key] = (...a) => real[key](...a)
+            }
+        // SpriteCache draws its sprites on the main canvas only: the recorder stands for it.
+        Object.defineProperty(context, 'canvas', {get: () => typeof mainCanvas !== 'undefined' && mainCanvas ? mainCanvas : scratch})
+        const W = () => scratch.width, H = () => scratch.height
+        // Device-space box of world points under the current transform.
+        const boxOf = (points, pad = 0) => {
+            const m = real.getTransform()
+            let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity
+            for (let k = 0; k < points.length; k += 2) {
+                const x = points[k], y = points[k + 1], X = m.a * x + m.c * y + m.e, Y = m.b * x + m.d * y + m.f
+                if (X < x0) x0 = X
+                if (X > x1) x1 = X
+                if (Y < y0) y0 = Y
+                if (Y > y1) y1 = Y
+            }
+            return {x0: x0 - pad, y0: y0 - pad, x1: x1 + pad, y1: y1 + pad}
+        }
+        const union = (a, b) => !a ? b : !b ? a : {x0: Math.min(a.x0, b.x0), y0: Math.min(a.y0, b.y0), x1: Math.max(a.x1, b.x1), y1: Math.max(a.y1, b.y1)}
+        const full = () => ({x0: 0, y0: 0, x1: W(), y1: H()})
+        const scaleOf = () => {
+            const m = real.getTransform()
+            return Math.max(Math.hypot(m.a, m.b), Math.hypot(m.c, m.d))
+        }
+        // What the state adds around a drawing: its shadow; a filter: the whole canvas.
+        const effects = box => {
+            if (real.filter && real.filter !== 'none') return full()
+            if (real.shadowColor && !/^rgba\([^)]*,\s*0\)$/.test(real.shadowColor) && (real.shadowBlur || real.shadowOffsetX || real.shadowOffsetY)) {
+                const p = 2 * real.shadowBlur + 2
+                box = union(box, {x0: box.x0 + real.shadowOffsetX - p, y0: box.y0 + real.shadowOffsetY - p, x1: box.x1 + real.shadowOffsetX + p,
+                    y1: box.y1 + real.shadowOffsetY + p})
+            }
+            return box
+        }
+        const drawn = box => {
+            if (!box) return
+            rec.vector = true
+            rec.box = union(rec.box, effects(box))
+        }
+        const addPath = (points, pad = 0) => { rec.path = union(rec.path, boxOf(points, pad)) }
+        context.beginPath = () => { rec.path = null; real.beginPath() }
+        context.moveTo = (x, y) => { addPath([x, y]); real.moveTo(x, y) }
+        context.lineTo = (x, y) => { addPath([x, y]); real.lineTo(x, y) }
+        context.rect = (x, y, w, h) => { addPath([x, y, x + w, y, x, y + h, x + w, y + h]); real.rect(x, y, w, h) }
+        context.roundRect = (x, y, w, h, ...r) => { addPath([x, y, x + w, y, x, y + h, x + w, y + h]); real.roundRect(x, y, w, h, ...r) }
+        context.arc = (x, y, r, ...a) => { addPath([x - r, y - r, x + r, y - r, x - r, y + r, x + r, y + r]); real.arc(x, y, r, ...a) }
+        context.ellipse = (x, y, rx, ry, ...a) => {
+            const r = Math.max(Math.abs(rx), Math.abs(ry))
+            addPath([x - r, y - r, x + r, y - r, x - r, y + r, x + r, y + r])
+            real.ellipse(x, y, rx, ry, ...a)
+        }
+        context.arcTo = (x1, y1, x2, y2, r) => { addPath([x1, y1, x2, y2]); real.arcTo(x1, y1, x2, y2, r) }
+        context.quadraticCurveTo = (cx, cy, x, y) => { addPath([cx, cy, x, y]); real.quadraticCurveTo(cx, cy, x, y) }
+        context.bezierCurveTo = (a, b, c, d, x, y) => { addPath([a, b, c, d, x, y]); real.bezierCurveTo(a, b, c, d, x, y) }
+        const strokePad = () => {
+            const w = real.lineWidth * scaleOf() / 2
+            return (real.lineJoin === 'miter' ? w * Math.max(1, real.miterLimit) : w) + 2
+        }
+        const pathBox = (arg, pad) => arg && typeof arg === 'object' ? full() : rec.path && {x0: rec.path.x0 - pad, y0: rec.path.y0 - pad, x1: rec.path.x1 + pad, y1: rec.path.y1 + pad}
+        context.fill = (...a) => { drawn(pathBox(a[0], 2)); real.fill(...a) }
+        context.stroke = (...a) => { drawn(pathBox(a[0], strokePad())); real.stroke(...a) }
+        context.fillRect = (x, y, w, h) => { drawn(boxOf([x, y, x + w, y, x, y + h, x + w, y + h], 2)); real.fillRect(x, y, w, h) }
+        context.strokeRect = (x, y, w, h) => { drawn(boxOf([x, y, x + w, y, x, y + h, x + w, y + h], strokePad())); real.strokeRect(x, y, w, h) }
+        const textBox = (text, x, y, maxWidth, pad) => {
+            const size = parseFloat((/(\d+(\.\d+)?)px/.exec(real.font) || [0, 10])[1]) || 10
+            let w = real.measureText(String(text)).width
+            if (maxWidth !== undefined) w = Math.min(w, maxWidth)
+            const e = w + size
+            return boxOf([x - e, y - 2 * size, x + e, y - 2 * size, x - e, y + 2 * size, x + e, y + 2 * size], pad)
+        }
+        context.fillText = (text, x, y, maxWidth) => { drawn(textBox(text, x, y, maxWidth, 2)); maxWidth === undefined ? real.fillText(text, x, y) : real.fillText(text, x, y, maxWidth) }
+        context.strokeText = (text, x, y, maxWidth) => { drawn(textBox(text, x, y, maxWidth, strokePad())); maxWidth === undefined ? real.strokeText(text, x, y) : real.strokeText(text, x, y, maxWidth) }
+        context.putImageData = (data, dx, dy, ...a) => { drawn({x0: dx, y0: dy, x1: dx + data.width, y1: dy + data.height}); real.putImageData(data, dx, dy, ...a) }
+        // A clear in an entity pass clears only the calls drawn on the scratch canvas (counted: none known).
+        context.clearRect = (x, y, w, h) => { ++self.entityWork.clears; real.clearRect(x, y, w, h) }
+        context.save = () => { rec.clips.push(rec.clips[rec.clips.length - 1]); real.save() }
+        context.restore = () => { if (rec.clips.length > 1) rec.clips.pop(); real.restore() }
+        context.reset = () => { rec.clips = [false]; real.reset() }
+        context.clip = (...a) => { rec.clips[rec.clips.length - 1] = true; ++self.entityWork.clips; real.clip(...a) }
+        context.drawImage = (image, ...a) => {
+            const iw = image && (image.videoWidth || image.naturalWidth || image.width), ih = image && (image.videoHeight || image.naturalHeight || image.height)
+            let sx = 0, sy = 0, sw = iw, sh = ih, dx, dy, dw = iw, dh = ih
+            if (a.length === 2) [dx, dy] = a
+            else if (a.length === 4) [dx, dy, dw, dh] = a
+            else [sx, sy, sw, sh, dx, dy, dw, dh] = a
+            const blend = self.BLEND_OF[real.globalCompositeOperation]
+            const plain = iw > 0 && ih > 0 && blend && !rec.clips[rec.clips.length - 1] && (!real.filter || real.filter === 'none') &&
+                real.imageSmoothingEnabled && !(real.shadowColor && !/^rgba\([^)]*,\s*0\)$/.test(real.shadowColor) &&
+                (real.shadowBlur || real.shadowOffsetX || real.shadowOffsetY)) && [sx, sy, sw, sh, dx, dy, dw, dh].every(Number.isFinite)
+            if (!plain) {
+                if (iw > 0 && ih > 0) {
+                    ++self.entityWork.fallbacks
+                    drawn(boxOf([dx, dy, dx + dw, dy, dx, dy + dh, dx + dw, dy + dh], 2))
+                }
+                return real.drawImage(image, ...a)
+            }
+            // The source rectangle cut to the image (as drawImage clips it), the destination with it.
+            if (sw < 0) { sx += sw; sw = -sw; dx += dw; dw = -dw }
+            if (sh < 0) { sy += sh; sh = -sh; dy += dh; dh = -dh }
+            const kx = dw / sw, ky = dh / sh
+            if (sx < 0) { dx -= sx * kx; dw += sx * kx; sw += sx; sx = 0 }
+            if (sy < 0) { dy -= sy * ky; dh += sy * ky; sh += sy; sy = 0 }
+            if (sx + sw > iw) { dw -= (sx + sw - iw) * kx; sw = iw - sx }
+            if (sy + sh > ih) { dh -= (sy + sh - ih) * ky; sh = ih - sy }
+            if (!(sw > 0 && sh > 0) || !dw || !dh) return
+            self.flushVector(rec)
+            const m = real.getTransform(), ax = dw / sw, ay = dh / sh
+            rec.ops.push({source: image, sx, sy, sw, sh, volatile: rec.volatile, alpha: real.globalAlpha, blend,
+                m: [m.a * ax, m.b * ax, m.c * ay, m.d * ay, m.a * dx + m.c * dy + m.e, m.b * dx + m.d * dy + m.f]})
+        }
+        rec.context = context
+        return rec
+    },
+    // The scratch canvas's calls since the last sprite: one sprite of their device box, copied out (a raster slot).
+    flushVector(rec) {
+        if (!rec.vector) return
+        rec.vector = false
+        const b = rec.box
+        rec.box = null
+        if (!b) return
+        const W = rec.scratch.width, H = rec.scratch.height
+        const x0 = Math.max(0, Math.floor(b.x0)), y0 = Math.max(0, Math.floor(b.y0))
+        const x1 = Math.min(W, Math.ceil(b.x1)), y1 = Math.min(H, Math.ceil(b.y1))
+        if (x1 <= x0 || y1 <= y0) return
+        const w = x1 - x0, h = y1 - y0
+        const slot = this.rasterSlot(rec.rasterIndex++, w, h)
+        slot.g.clearRect(0, 0, w, h)
+        slot.g.drawImage(rec.scratch, x0, y0, w, h, 0, 0, w, h)
+        slot.dirty = true
+        const real = rec.real
+        real.save()
+        real.setTransform(1, 0, 0, 1, 0, 0)
+        real.clearRect(x0, y0, w, h)
+        real.restore()
+        rec.ops.push({raster: slot, x: x0, y: y0, w, h, volatile: rec.volatile})
+    },
+    rasterSlots: [],
+    // Raster slot k: a canvas at least w x h and its texture (nearest: device pixels drawn 1:1).
+    rasterSlot(k, w, h) {
+        let slot = this.rasterSlots[k]
+        if (!slot || slot.canvas.width < w || slot.canvas.height < h) {
+            if (slot) slot.base.destroy()
+            const canvas = document.createElement('canvas')
+            canvas.width = Math.max(w, slot ? slot.canvas.width : 0, 16)
+            canvas.height = Math.max(h, slot ? slot.canvas.height : 0, 16)
+            const base = new PIXI.BaseTexture(canvas, {mipmap: PIXI.MIPMAP_MODES.OFF, scaleMode: PIXI.SCALE_MODES.NEAREST})
+            slot = this.rasterSlots[k] = {canvas, g: canvas.getContext('2d'), base, texture: new PIXI.Texture(base), dirty: false}
+        }
+        return slot
+    },
+    entityBases: new Map(),
+    entityFrame: 0,
+    ENTITY_TEXTURE_AGE: 600,
+    // The texture of an image op: its source's base texture (uploaded once per source and size, again on a new contentVersion or,
+    // volatile, once a frame) and a frame of its source rectangle.
+    entityTexture(op) {
+        const source = op.source, W = this.entityWork, frame = this.entityFrame
+        const w = source.videoWidth || source.naturalWidth || source.width, h = source.videoHeight || source.naturalHeight || source.height
+        let e = this.entityBases.get(source)
+        if (e && (e.w !== w || e.h !== h)) {
+            this.dropEntityBase(source, e)
+            e = null
+        }
+        if (!e) {
+            // Bilinear, no mipmaps: as Canvas 2D's drawImage samples (imageSmoothingQuality 'low').
+            const base = new PIXI.BaseTexture(source, {mipmap: PIXI.MIPMAP_MODES.OFF, scaleMode: PIXI.SCALE_MODES.LINEAR})
+            this.entityBases.set(source, e = {base, w, h, version: source.contentVersion, frames: new Map(), updated: frame})
+            ++W.uploads
+        }
+        else if (e.version !== source.contentVersion || op.volatile && e.updated !== frame) {
+            e.base.update()
+            e.version = source.contentVersion
+            e.updated = frame
+            ++W.reuploads
+        }
+        e.used = frame
+        const key = op.sx + ',' + op.sy + ',' + op.sw + ',' + op.sh
+        let texture = e.frames.get(key)
+        if (!texture) {
+            texture = op.sx === 0 && op.sy === 0 && op.sw === w && op.sh === h ? new PIXI.Texture(e.base) :
+                new PIXI.Texture(e.base, new PIXI.Rectangle(op.sx, op.sy, op.sw, op.sh))
+            e.frames.set(key, texture)
+        }
+        return texture
+    },
+    dropEntityBase(source, e) {
+        for (const t of e.frames.values()) t.destroy(false)
+        e.base.destroy()
+        this.entityBases.delete(source)
+        ++this.entityWork.released
+    },
+    // The layers (made once): the buildings' container (rendered into buildingTexture), the lit quad that draws it, the bloom's
+    // and the units' containers, over the world container (the ground).
+    entityLayers() {
+        let L = this.entityLayer
+        if (L) return L
+        L = this.entityLayer = {buildings: new PIXI.Container(), bloom: new PIXI.Container(), units: new PIXI.Container(),
+            texture: PIXI.RenderTexture.create({width: Math.max(1, WIDTH), height: Math.max(1, HEIGHT)}), quad: null}
+        const geometry = new PIXI.Geometry()
+            .addAttribute('aPos', new Float32Array([0, 0, 1, 0, 1, 1, 0, 1]), 2)
+            .addIndex(new Uint16Array([0, 1, 2, 0, 2, 3]))
+        L.quad = new PIXI.Mesh(geometry, PIXI.Shader.from(this.BUILDING_VERTEX, this.BUILDING_FRAGMENT, {uBase: L.texture,
+            uSize: [WIDTH, HEIGHT], uCam: [1, 1, 0, 0], uLightMap: PIXI.Texture.WHITE, uLightGain: PIXI.Texture.EMPTY, uLightRect: [0, 0, 1, 1], uLightOn: 0}))
+        const at = this.app.stage.children.indexOf(this.world) + 1
+        this.app.stage.addChildAt(L.units, at)
+        this.app.stage.addChildAt(L.bloom, at)
+        this.app.stage.addChildAt(L.quad, at)
+        return L
+    },
+    BUILDING_VERTEX: `
+        precision highp float;
+        attribute vec2 aPos;
+        uniform mat3 projectionMatrix;
+        uniform mat3 translationMatrix;
+        uniform vec2 uSize;
+        varying vec2 vPos;
+        void main() {
+            vPos = aPos * uSize;
+            gl_Position = vec4((projectionMatrix * translationMatrix * vec3(vPos, 1.0)).xy, 0.0, 1.0);
+        }`,
+    // The buildings' render texture at the pixel, lit at its world point (uCam: the camera's scale x, y and offset x, y in device
+    // pixels) by the stone-clipped light map (multiplied) and gain (colour-dodged), as atmosphericLighting.draw over them.
+    BUILDING_FRAGMENT: `
+        precision highp float;
+        varying vec2 vPos;
+        uniform sampler2D uBase;
+        uniform sampler2D uLightMap;
+        uniform sampler2D uLightGain;
+        uniform vec2 uSize;
+        uniform vec4 uCam;
+        uniform vec4 uLightRect;
+        uniform float uLightOn;
+        void main() {
+            vec4 b = texture2D(uBase, vPos / uSize);
+            if (b.a <= 0.0) discard;
+            vec3 col = b.rgb / b.a;
+            if (uLightOn > 0.5) {
+                vec2 uv = ((vPos - uCam.zw) / uCam.xy - uLightRect.xy) / uLightRect.zw;
+                if (uv.x >= 0.0 && uv.y >= 0.0 && uv.x <= 1.0 && uv.y <= 1.0) {
+                    col *= texture2D(uLightMap, uv).rgb;
+                    vec3 gain = texture2D(uLightGain, uv).rgb;
+                    col = min(vec3(1.0), col / max(vec3(1.0) - gain, vec3(0.0001)));
+                }
+            }
+            gl_FragColor = vec4(col * b.a, b.a);
+        }`,
+    // This frame's recorded entities as sprites (render: before the stage), or the layers hidden when the frame recorded none.
+    syncEntities(light) {
+        const rec = this.recorder
+        const recorded = !!(rec && rec.open)
+        if (!recorded) {
+            // A held frame (drawAll drew nothing: the last picture stays) keeps its sprites; a Canvas 2D frame has none.
+            if (this.entityLayer && !this.groundOn()) for (const k of ['quad', 'bloom', 'units']) this.entityLayer[k].visible = false
+            return
+        }
+        this.flushVector(rec)
+        rec.open = false
+        const L = this.entityLayers(), W = this.entityWork
+        ++this.entityFrame
+        ++W.frames
+        for (const slot of this.rasterSlots)
+            if (slot.dirty) {
+                slot.base.update()
+                slot.dirty = false
+            }
+        let ops = 0
+        for (const name of this.ENTITY_SEGMENTS) {
+            const list = rec.segments[name]
+            this.layoutSprites(L[name], list)
+            W[name === 'buildings' ? 'buildingOps' : name === 'bloom' ? 'bloomOps' : 'unitOps'] = list.length
+            ops += list.length
+        }
+        W.ops = ops
+        W.images = 0
+        W.rasters = 0
+        for (const name of this.ENTITY_SEGMENTS) for (const op of rec.segments[name]) op.raster ? ++W.rasters : ++W.images
+        L.bloom.visible = true
+        L.units.visible = true
+        // The buildings into their render texture, drawn lit by the quad.
+        const r = this.app.renderer, w = r.width, h = r.height
+        if (L.texture.width !== w || L.texture.height !== h) L.texture.resize(w, h)
+        const has = rec.segments.buildings.length > 0
+        L.quad.visible = has
+        if (has) {
+            r.render(L.buildings, {renderTexture: L.texture, clear: true})
+            const u = L.quad.shader.uniforms, clip = light && light.clipped
+            u.uSize = [w, h]
+            u.uCam = [canvas.scale, canvas.scale, -canvas.offset.x * canvas.scale, -canvas.offset.y * canvas.scale]
+            u.uLightOn = clip ? 1 : 0
+            if (clip) {
+                u.uLightMap = clip.map
+                u.uLightGain = clip.gain
+                u.uLightRect = light.rect
+            }
+        }
+        // Old textures (no draw for ENTITY_TEXTURE_AGE frames) dropped.
+        if (this.entityFrame % 60 === 0)
+            for (const [source, e] of this.entityBases)
+                if (this.entityFrame - e.used > this.ENTITY_TEXTURE_AGE) this.dropEntityBase(source, e)
+    },
+    // container's sprites made to draw ops in order (kept from frame to frame, the extra ones hidden).
+    layoutSprites(container, ops) {
+        const children = container.children, matrix = this.layoutMatrix || (this.layoutMatrix = new PIXI.Matrix())
+        let k = 0
+        for (const op of ops) {
+            let sprite = children[k]
+            if (!sprite) {
+                sprite = container.addChild(new PIXI.Sprite())
+                ++this.entityWork.sprites
+            }
+            ++k
+            sprite.visible = true
+            if (op.raster) {
+                op.raster.texture.frame = new PIXI.Rectangle(0, 0, op.w, op.h)
+                sprite.texture = op.raster.texture
+                sprite.blendMode = PIXI.BLEND_MODES.NORMAL
+                sprite.alpha = 1
+                matrix.set(1, 0, 0, 1, op.x, op.y)
+            }
+            else {
+                sprite.texture = this.entityTexture(op)
+                sprite.blendMode = PIXI.BLEND_MODES[op.blend]
+                sprite.alpha = op.alpha
+                matrix.set(op.m[0], op.m[1], op.m[2], op.m[3], op.m[4], op.m[5])
+            }
+            sprite.transform.setFromMatrix(matrix)
+            sprite.__op = op
+        }
+        for (; k < children.length; ++k) children[k].visible = false
+    },
+    // TASK-1752: the light's map and gain clipped to the stone cells (the neutral cells drawn: aLit), as the Canvas 2D light map
+    // is built clipped to them: the stone hexagons (antialiased across their edges with no stone cell beyond) drawn over a white
+    // map and an empty gain at the light's resolution, sampling the light's map and gain. Made again when the light is composited
+    // again or the stone cells change.
+    clipLight(light, g) {
+        const key = light.composites + '|' + g.stoneKey
+        if (light.clip && light.clip.key === key) return light.clip
+        let clip = light.clip
+        if (!clip) {
+            clip = light.clip = {map: PIXI.RenderTexture.create({width: light.W, height: light.H}),
+                gain: PIXI.RenderTexture.create({width: light.W, height: light.H}), meshKey: null, mapScene: new PIXI.Container(),
+                gainScene: new PIXI.Container(), mapMesh: null, gainMesh: null}
+            const w = light.rect[2], h = light.rect[3]
+            clip.mapScene.addChild(this.lightQuad(PIXI.Texture.WHITE, light.rect[0], light.rect[1], w, h, 1, PIXI.BLEND_MODES.NONE))
+        }
+        clip.key = key
+        if (clip.meshKey !== g.stoneKey) {
+            clip.meshKey = g.stoneKey
+            for (const m of [clip.mapMesh, clip.gainMesh]) if (m) m.destroy()
+            const geometry = this.stoneGeometry(g)
+            const make = mode => new PIXI.Mesh(geometry, PIXI.Shader.from(this.STONE_VERTEX, this.STONE_FRAGMENT, {uLightMap: light.map,
+                uLightGain: light.gain, uLightRect: light.rect, uScale: light.scale, uRadius: basis.r, uMode: mode}))
+            clip.mapMesh = clip.mapScene.addChild(make(0))
+            clip.gainMesh = clip.gainScene.addChild(make(1))
+        }
+        const r = this.app.renderer, s = light.scale
+        const transform = new PIXI.Matrix(s, 0, 0, s, -light.bounds.left * s, -light.bounds.top * s)
+        r.render(clip.mapScene, {renderTexture: clip.map, clear: true, transform})
+        r.render(clip.gainScene, {renderTexture: clip.gain, clear: true, transform})
+        ++this.lightWork.clips
+        return clip
+    },
+    // The stone cells' hexagons (radius r) with skirts of two light pixels on their open edges (no stone cell across).
+    stoneGeometry(g) {
+        const h = Math.sqrt(3) / 2, corners = [[-0.5, -h], [0.5, -h], [1, 0], [0.5, h], [-0.5, h], [-1, 0]]
+        const normals = [[0, -1], [h, -0.5], [h, 0.5], [0, 1], [-h, 0.5], [-h, -0.5]]
+        const stone = g.cells.filter(c => c.kind === 'neutral'), set = new Set(stone.map(c => c.i + ',' + c.j))
+        const across = (c, q) => {
+            const o = c.i & 1
+            return [[c.i, c.j - 1], [c.i + 1, c.j - 1 + o], [c.i + 1, c.j + o], [c.i, c.j + 1], [c.i - 1, c.j + o], [c.i - 1, c.j - 1 + o]][q]
+        }
+        const corner = [], push = [], centre = [], open = [], index = []
+        let bits = 0
+        const vertex = (c, q, nx, ny) => {
+            corner.push(corners[q][0], corners[q][1])
+            push.push(nx, ny)
+            centre.push(c.c.x, c.c.y)
+            open.push(bits)
+            return open.length - 1
+        }
+        for (const c of stone) {
+            const o = [0, 1, 2, 3, 4, 5].map(q => !set.has(across(c, q).join(',')))
+            bits = o.reduce((b, x, q) => b + (x ? 1 << q : 0), 0)
+            const v = open.length
+            for (let q = 0; q < 6; ++q) vertex(c, q, 0, 0)
+            index.push(v, v + 1, v + 2, v, v + 2, v + 3, v, v + 3, v + 4, v, v + 4, v + 5)
+            for (let q = 0; q < 6; ++q) {
+                if (!o[q]) continue
+                const q1 = (q + 1) % 6, a = vertex(c, q, ...normals[q]), b = vertex(c, q1, ...normals[q])
+                index.push(v + q, v + q1, b, v + q, b, a)
+                if (o[q1]) index.push(v + q1, b, vertex(c, q1, ...normals[q1]))
+            }
+        }
+        return new PIXI.Geometry()
+            .addAttribute('aCorner', new Float32Array(corner), 2)
+            .addAttribute('aPush', new Float32Array(push), 2)
+            .addAttribute('aCenter', new Float32Array(centre), 2)
+            .addAttribute('aOpen', new Float32Array(open), 1)
+            .addIndex(open.length > 65535 ? new Uint32Array(index) : new Uint16Array(index))
+    },
+    STONE_VERTEX: `
+        precision highp float;
+        attribute vec2 aCorner;
+        attribute vec2 aPush;
+        attribute vec2 aCenter;
+        attribute float aOpen;
+        uniform mat3 projectionMatrix;
+        uniform mat3 translationMatrix;
+        uniform float uRadius;
+        uniform float uScale;
+        varying vec2 vOffset;
+        varying vec2 vWorld;
+        varying float vOpen;
+        void main() {
+            vec2 d = aCorner * uRadius + aPush * (2.0 / uScale);
+            gl_Position = vec4((projectionMatrix * translationMatrix * vec3(aCenter + d, 1.0)).xy, 0.0, 1.0);
+            vOffset = d;
+            vWorld = aCenter + d;
+            vOpen = aOpen;
+        }`,
+    // uMode 0: the light map (over white), 1: its gain (over nothing), times the hexagon's cover (as the ground's cover()).
+    STONE_FRAGMENT: `
+        precision highp float;
+        varying vec2 vOffset;
+        varying vec2 vWorld;
+        varying float vOpen;
+        uniform sampler2D uLightMap;
+        uniform sampler2D uLightGain;
+        uniform vec4 uLightRect;
+        uniform float uScale;
+        uniform float uRadius;
+        uniform float uMode;
+        const float H = 0.8660254037844386;
+        float bit(float flags, float b) {
+            return mod(floor(flags / b), 2.0);
+        }
+        void main() {
+            vec2 d = vOffset;
+            float R = uRadius * H, c = 1.0;
+            if (bit(vOpen, 1.0) > 0.5) c = min(c, clamp(0.5 - (-d.y - R) * uScale, 0.0, 1.0));
+            if (bit(vOpen, 2.0) > 0.5) c = min(c, clamp(0.5 - (d.x * H - d.y * 0.5 - R) * uScale, 0.0, 1.0));
+            if (bit(vOpen, 4.0) > 0.5) c = min(c, clamp(0.5 - (d.x * H + d.y * 0.5 - R) * uScale, 0.0, 1.0));
+            if (bit(vOpen, 8.0) > 0.5) c = min(c, clamp(0.5 - (d.y - R) * uScale, 0.0, 1.0));
+            if (bit(vOpen, 16.0) > 0.5) c = min(c, clamp(0.5 - (-d.x * H + d.y * 0.5 - R) * uScale, 0.0, 1.0));
+            if (bit(vOpen, 32.0) > 0.5) c = min(c, clamp(0.5 - (-d.x * H - d.y * 0.5 - R) * uScale, 0.0, 1.0));
+            vec2 uv = (vWorld - uLightRect.xy) / uLightRect.zw;
+            vec3 v = uMode < 0.5 ? texture2D(uLightMap, uv).rgb : texture2D(uLightGain, uv).rgb;
+            gl_FragColor = vec4(v * c, c);
+        }`,
     // The WebGL renderer string (WEBGL_debug_renderer_info when there), for evidence.
     rendererInfo() {
         const gl = this.app && this.app.renderer && this.app.renderer.gl
