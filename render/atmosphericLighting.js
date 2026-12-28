@@ -3362,7 +3362,10 @@ const atmosphericLighting = {
         town: {x: 0.44, y: 0.83, w: 0.045, h: 0.085, ring: null, edge: null,
             shadeStops: [[0, '255,240,214'], [0.4, '250,232,206'], [1, '226,212,202']],
             // Lit windows (centre, half width, half height), glowing onto the wall round them.
-            windows: [{x: 0.43, y: 0.572, w: 0.042, h: 0.038}, {x: 0.733, y: 0.719, w: 0.026, h: 0.042}]},
+            windows: [{x: 0.43, y: 0.572, w: 0.042, h: 0.038}, {x: 0.733, y: 0.719, w: 0.026, h: 0.042}],
+            // TASK-1758 (TASK-1757's arm 1): the windows' own glow, wider than BLOOM.window and fully opaque to mid-reach, so a
+            // training town reads lit; its flare and halo keep BLOOM's (flareReach 2.4, flareAlpha 1, haloStops).
+            window: {reach: 3, stops: [[0, '255,250,220', 1], [0.35, '255,226,130', 1], [0.55, '255,180,70', 1], [1, '245,140,50', 0]]}},
         // A portal keeps its own violet stone and rift (a faint tint, no recess, edge, rim
         // light or flame), under a dim red-violet glow at its foot and over its rift.
         demonPortal: {x: 0.49, y: 0.66, w: 0.13, h: 0.2, ring: null, edge: null, recessStops: null, flame: null,
@@ -3738,7 +3741,7 @@ const atmosphericLighting = {
         g.fillRect(cx - flareReach, cy - flareReach, 2 * flareReach, 2 * flareReach)
         g.globalAlpha = 1
         for (const lit of door.windows || []) {
-            const {reach, stops} = this.BLOOM.window
+            const {reach, stops} = door.window || this.BLOOM.window
             g.save()
             g.translate(pad + lit.x * W, pad + lit.y * H)
             g.scale(reach * lit.w * W, reach * lit.h * H)

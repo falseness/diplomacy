@@ -876,13 +876,42 @@ class Grid extends SpritesGroup {
         mark?.(-1)
         if (bars) {
             bars.push(...tmpBuildings)
+            if (layer === 'units')
+                this.drawTownGlowOverUnits(ctx, range)
             return
         }
         for (let i = 0; i < tmpBuildings.length; ++i) {
             tmpBuildings[i].drawBars(ctx)
         }
+        if (layer === 'units')
+            this.drawTownGlowOverUnits(ctx, range)
         if (units)
             this.refreshCulledPortal(range)
+    }
+    // TASK-1758: a lit town's lamp glow (atmosphericLighting.lampOverlay's glow canvas, as the bloom draws it under the units)
+    // drawn again ('screen') after the units pass, so the unit it trains, standing on the town, doesn't hide its light
+    // (TASK-1757: no overlay under the units reaches 10 L* once trained). Only towns that emit light (making a unit), in sight.
+    drawTownGlowOverUnits(ctx, range) {
+        if (!otherSettings.atmosphericVisuals || typeof atmosphericLighting === 'undefined')
+            return
+        const L = atmosphericLighting
+        for (let i = range.i0; i < range.i1; ++i) {
+            for (let j = range.j0; j < range.j1; ++j) {
+                if (isFogOfWar && !this.fogOfWar[i][j])
+                    continue
+                const cell = this.arr[i][j], b = cell.building
+                if (b.name !== 'town' || !b.notEmpty() || b.killed || !b.pos || !L.emitsLight(b) || this.observedBuilding(cell))
+                    continue
+                const image = cachedImages[this.getEntityBodyImageName(b)]
+                if (!image || !image.width)
+                    continue
+                const {glow, pad} = L.lampOverlay(image, 'town')
+                ctx.save()
+                ctx.globalCompositeOperation = 'screen'
+                ctx.drawImage(glow, b.pos.x - pad, b.pos.y - pad)
+                ctx.restore()
+            }
+        }
     }
     drawProductionSilhouette(ctx, building) {
         if (building.isPreparingManufacture)
