@@ -11562,7 +11562,7 @@ class Grid extends SpritesGroup {
         this.countGestureFrame()
     }
     // TASK-1750 (render/draw.js drawGpuBoard): the board with its ground on the GPU canvas (gpuRenderer): the slab's shadow,
-    // underlay and sides, the cells cleared (gpuRenderer.cutGround), the buildings and units unlit (the light is TASK-1751's),
+    // underlay and sides, the cells cleared (gpuRenderer.cutGround; TASK-1751: their light drawn there), the buildings and units unlit,
     // the overlays as draw() draws them. No surface cache, lit view, levels, unit sectors or level-of-detail recording.
     drawGpuBoard(ctx) {
         ++this.drawSerial

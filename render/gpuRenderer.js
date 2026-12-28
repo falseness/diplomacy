@@ -165,7 +165,7 @@ const gpuRenderer = {
     // texture is sampled unpremultiplied (rgb / alpha), its silhouette the geometry's: a mipmapped texture's transparent
     // outside blurs into the grout at a distant zoom. Fogged and unknown cells: their dark grout fill (1.02 r, FOG.grout) under
     // their fog variant (atmosphericLighting.fogVariant). Textures are uploaded once per source canvas, with mipmaps
-    // (trilinear, GROUND_LOD_BIAS). No light on this trial (TASK-1751): the ground is the unlit Canvas 2D scene's.
+    // (trilinear, GROUND_LOD_BIAS). TASK-1751: the light map's multiply and gain on the stone cells (syncLight).
     ground: null,
     groundTextures: new Map(),
     groundWork: {syncs: 0, rebuilds: 0, uploads: 0, released: 0, cells: 0, meshes: 0},
@@ -206,6 +206,7 @@ const gpuRenderer = {
         const g = this.ground
         this.ground = null
         if (!g) return
+        this.dropLight(g)
         for (const layer of [g.tiles, g.fog]) {
             this.groundLayer.removeChild(layer)
             layer.destroy({children: true})
@@ -309,9 +310,17 @@ const gpuRenderer = {
             this.releaseTextures(used)
         }
         const k = this.farAmount(), scale = canvas.scale
+        // TASK-1751: the light (the sun texture and the lamps' sprites composited, syncLight).
+        const light = this.syncLight(g, board)
         for (const layer of [g.tiles, g.fog])
             for (const mesh of layer.children) {
                 const u = mesh.shader.uniforms
+                if (light) {
+                    u.uLightMap = light.map
+                    u.uLightGain = light.gain
+                    u.uLightRect = light.rect
+                }
+                u.uLightOn = light ? 1 : 0
                 u.uScale = scale
                 u.uEdge = this.tileEdge(mesh.__source, scale)
                 u.uShrink = 1 - T.trim.far.shrink * k
@@ -338,12 +347,15 @@ const gpuRenderer = {
         attribute vec2 aPush;
         attribute vec2 aCenter;
         attribute float aAbove;
+        attribute float aLit;
         uniform mat3 projectionMatrix;
         uniform mat3 translationMatrix;
         uniform float uRadius;
         uniform float uScale;
         varying vec2 vOffset;
         varying float vAbove;
+        varying vec2 vWorld;
+        varying float vLit;
         void main() {
             // The hexagon's corner, pushed out two device pixels on the board's outline (a skirt: the main canvas's cut, its
             // antialiased edge, is the board's edge there); between two drawn cells the hexagons meet exactly.
@@ -351,12 +363,20 @@ const gpuRenderer = {
             gl_Position = vec4((projectionMatrix * translationMatrix * vec3(aCenter + d, 1.0)).xy, 0.0, 1.0);
             vOffset = d;
             vAbove = aAbove;
+            vWorld = aCenter + d;
+            vLit = aLit;
         }`,
     GROUND_FRAGMENT: `
         precision highp float;
         varying vec2 vOffset;
         varying float vAbove;
+        varying vec2 vWorld;
+        varying float vLit;
         uniform sampler2D uSampler;
+        uniform sampler2D uLightMap;
+        uniform sampler2D uLightGain;
+        uniform vec4 uLightRect;
+        uniform float uLightOn;
         uniform vec2 uTexCenter;
         uniform vec2 uTexSize;
         uniform float uTexScale;
@@ -418,6 +438,14 @@ const gpuRenderer = {
                 vec4 t = texture2D(uSampler, (uTexCenter + d / uShrink * uTexScale) / uTexSize, uLodBias);
                 col = mix(col, t.rgb / max(t.a, 0.0001), tileCover);
             }
+            // TASK-1751: the light (atmosphericLighting.bake / draw) on a stone cell (vLit: neutral, in view): the light map
+            // multiplied, then its gain colour-dodged (base / (1 - gain)), both read at the pixel's world point.
+            if (uLightOn > 0.5 && vLit > 0.5) {
+                vec2 uv = (vWorld - uLightRect.xy) / uLightRect.zw;
+                col *= texture2D(uLightMap, uv).rgb;
+                vec3 gain = texture2D(uLightGain, uv).rgb;
+                col = min(vec3(1.0), col / max(vec3(1.0) - gain, vec3(0.0001)));
+            }
             gl_FragColor = vec4(col, 1.0);
         }`,
     // container's meshes for list (cells with a source canvas), one per source: each cell a hexagon (aCorner: the unit
@@ -450,12 +478,13 @@ const gpuRenderer = {
         for (const [source, cells] of groups) {
             used.add(source)
             const texture = this.groundTexture(source)
-            const corner = [], push = [], centre = [], flags = [], index = []
+            const corner = [], push = [], centre = [], flags = [], lit = [], index = []
             const vertex = (c, k, q, nx, ny, a) => {
                 corner.push(corners[q][0] * k, corners[q][1] * k)
                 push.push(nx, ny)
                 centre.push(c.c.x, c.c.y)
                 flags.push(a)
+                lit.push(c.kind === 'neutral' ? 1 : 0)
                 return flags.length - 1
             }
             for (const c of cells) {
@@ -481,6 +510,7 @@ const gpuRenderer = {
                 .addAttribute('aPush', new Float32Array(push), 2)
                 .addAttribute('aCenter', new Float32Array(centre), 2)
                 .addAttribute('aAbove', new Float32Array(flags), 1)
+                .addAttribute('aLit', new Float32Array(lit), 1)
                 .addIndex(n > 65535 ? new Uint32Array(index) : new Uint16Array(index))
             const scale = source.rasterScale || T.rasterScale
             const shader = PIXI.Shader.from(this.GROUND_VERTEX, this.GROUND_FRAGMENT, {
@@ -490,12 +520,199 @@ const gpuRenderer = {
                 uGrout: colour(fog ? L.FOG.grout : T.grout), uShade: colour(trim.shade), uLip: colour(trim.highlight || '#000'),
                 uFarColor: colour(trim.far.color), uLipAlpha: trim.highlight ? this.cssColor(trim.highlight).alpha : 0,
                 uWidths: [trim.shade ? trim.shadeWidth * gap : 0, trim.highlightWidth * gap, trim.far.width * gap, 0],
-                uLipShift: trim.highlightShift * gap})
+                uLipShift: trim.highlightShift * gap, uLightMap: PIXI.Texture.WHITE, uLightGain: PIXI.Texture.EMPTY,
+                uLightRect: [0, 0, 1, 1], uLightOn: 0})
             const mesh = new PIXI.Mesh(geometry, shader)
             mesh.__source = source
             container.addChild(mesh)
             ++this.groundWork.meshes
         }
+    },
+    // TASK-1751 (GPU renderer trial 3/5): THE LIGHT ON THE GPU GROUND. Canvas 2D lights the ground with the light map
+    // (atmosphericLighting.buildSteps: the sun - the key light's ambient gradient times the rim's and the shafts' shade - multiplied,
+    // then the gain - the key light's gain plus the shafts' and the rim's lift - colour-dodged), clipped to the stone (the
+    // collected cells that are not owned), with each lit lamp's spill (drawSpill) drawn into both. Here:
+    //  - the sun: the same layers drawn unclipped over the board bounds into two canvases at the light map's board resolution
+    //    (atmosphericLighting.resolution without a zoom cap) and uploaded once per board (bounds, hex radius): sunLight;
+    //  - the lamps: one sprite per lit lamp (atmosphericLighting.spillSprite, the Canvas 2D lamp's own composited spill) drawn
+    //    with drawSpill's blend over the sun into two render textures (map: source-over, a demon portal's lift added and shade
+    //    multiplied; gain: source-over, then the sun's gain again with MAX: 'lighten', exact where one lamp reaches), composited
+    //    again only when the set of lit lamps changes (a town starts or ends training a unit, a mine opens: emitsLight), in
+    //    the frame that shows the change;
+    //  - the clip: the ground shader lights the neutral cells (aLit) and leaves owned, fogged and unknown cells unlit.
+    lightWork: {sunUploads: 0, sunBoards: 0, composites: 0, lampSprites: 0, lampTextures: 0, lit: 0, lampKey: ''},
+    BLEND_MAX: 100,
+    // The lit lamps in view (atmosphericLighting.collect's sources: in view, known, not killed, emitsLight) and their key.
+    lightLamps(board) {
+        const {sources} = atmosphericLighting.collect(board, false, false)
+        return {sources, key: sources.map(s => s.x + ',' + s.y + ',' + s.name).join(';')}
+    },
+    // The sun's two canvases (unclipped light map and gain over bounds at scale: buildSteps' layers without the stone's clip
+    // and the lamps).
+    sunLight(bounds, scale) {
+        const L = atmosphericLighting, w = bounds.right - bounds.left, h = bounds.bottom - bounds.top
+        const W = Math.max(1, Math.ceil(w * scale)), H = Math.max(1, Math.ceil(h * scale))
+        const make = () => {
+            const c = document.createElement('canvas')
+            c.width = W
+            c.height = H
+            const g = c.getContext('2d')
+            g.setTransform(scale, 0, 0, scale, -bounds.left * scale, -bounds.top * scale)
+            return {c, g}
+        }
+        const layers = L.boardLayers(bounds), map = make(), gain = make()
+        map.g.fillStyle = L.keyGradient(map.g, bounds, 'ambient')
+        map.g.fillRect(bounds.left, bounds.top, w, h)
+        if (layers.shade) {
+            map.g.globalCompositeOperation = 'multiply'
+            map.g.drawImage(layers.shade, bounds.left, bounds.top, w, h)
+        }
+        gain.g.fillStyle = L.keyGradient(gain.g, bounds, 'gain')
+        gain.g.fillRect(bounds.left, bounds.top, w, h)
+        gain.g.globalCompositeOperation = 'lighter'
+        gain.g.drawImage(layers.lift, bounds.left, bounds.top, w, h)
+        return {map: map.c, gain: gain.c, W, H}
+    },
+    LIGHT_VERTEX: `
+        precision highp float;
+        attribute vec2 aPos;
+        attribute vec2 aUV;
+        uniform mat3 projectionMatrix;
+        uniform mat3 translationMatrix;
+        varying vec2 vUV;
+        void main() {
+            gl_Position = vec4((projectionMatrix * translationMatrix * vec3(aPos, 1.0)).xy, 0.0, 1.0);
+            vUV = aUV;
+        }`,
+    // A premultiplied texture at uAlpha (canvas drawImage at globalAlpha), blended by the mesh's state.
+    LIGHT_FRAGMENT: `
+        precision highp float;
+        varying vec2 vUV;
+        uniform sampler2D uSampler;
+        uniform float uAlpha;
+        void main() {
+            gl_FragColor = texture2D(uSampler, vUV) * uAlpha;
+        }`,
+    // A quad mesh drawing texture over the world rectangle x, y, w, h at alpha with blend mode.
+    lightQuad(texture, x, y, w, h, alpha, blend) {
+        const geometry = new PIXI.Geometry()
+            .addAttribute('aPos', new Float32Array([x, y, x + w, y, x + w, y + h, x, y + h]), 2)
+            .addAttribute('aUV', new Float32Array([0, 0, 1, 0, 1, 1, 0, 1]), 2)
+            .addIndex(new Uint16Array([0, 1, 2, 0, 2, 3]))
+        const mesh = new PIXI.Mesh(geometry, PIXI.Shader.from(this.LIGHT_VERTEX, this.LIGHT_FRAGMENT, {uSampler: texture, uAlpha: alpha}))
+        mesh.blendMode = blend
+        return mesh
+    },
+    // A texture of a canvas (premultiplied on upload, linear, no mipmaps).
+    lightTexture(source) {
+        return new PIXI.Texture(new PIXI.BaseTexture(source, {mipmap: PIXI.MIPMAP_MODES.OFF, scaleMode: PIXI.SCALE_MODES.LINEAR}))
+    },
+    // The ground's light ({map, gain: render textures, rect: [left, top, w, h]}) for the board's bounds and lit lamps; null
+    // without bounds.
+    syncLight(g, board) {
+        const L = atmosphericLighting
+        mapDepth.ensureGeometry(board)
+        const bounds = mapDepth.surfaceBounds
+        if (!bounds || bounds.right <= bounds.left || bounds.bottom <= bounds.top) return null
+        const W = this.lightWork, key = JSON.stringify(bounds) + '|' + basis.r
+        let light = g.light
+        if (!light || light.key !== key) {
+            this.dropLight(g)
+            const scale = L.resolution(bounds, Infinity), sun = this.sunLight(bounds, scale)
+            const map = this.lightTexture(sun.map), gain = this.lightTexture(sun.gain)
+            ++W.sunUploads
+            ++W.sunBoards
+            const w = bounds.right - bounds.left, h = bounds.bottom - bounds.top
+            light = g.light = {key, bounds, scale, sun: {map, gain}, W: sun.W, H: sun.H, rect: [bounds.left, bounds.top, w, h],
+                map: PIXI.RenderTexture.create({width: sun.W, height: sun.H}), gain: PIXI.RenderTexture.create({width: sun.W, height: sun.H}),
+                lampKey: null, lamps: new Map(), spills: new Map(), mapScene: new PIXI.Container(), gainScene: new PIXI.Container()}
+            light.mapScene.addChild(this.lightQuad(map, bounds.left, bounds.top, w, h, 1, PIXI.BLEND_MODES.NONE))
+            light.gainScene.addChild(this.lightQuad(gain, bounds.left, bounds.top, w, h, 1, PIXI.BLEND_MODES.NONE))
+            light.mapLamps = light.mapScene.addChild(new PIXI.Container())
+            light.gainLamps = light.gainScene.addChild(new PIXI.Container())
+            // The sun's gain again with MAX over the lamps' (source-over): 'lighten', each channel the larger.
+            light.gainMax = light.gainScene.addChild(this.lightQuad(gain, bounds.left, bounds.top, w, h, 1, this.BLEND_MAX))
+        }
+        const lamps = this.lightLamps(board)
+        if (light.lampKey !== lamps.key || light.radius !== basis.r) {
+            light.lampKey = lamps.key
+            light.radius = basis.r
+            this.showLamps(light, lamps.sources)
+            this.compositeLight(light)
+        }
+        W.lampKey = lamps.key
+        W.lit = lamps.sources.length
+        return light
+    },
+    // Each lit lamp's sprites made once (kept per cell and kind) and shown, the others hidden, in drawSpill's order and blend.
+    showLamps(light, sources) {
+        const L = atmosphericLighting
+        for (const entry of light.lamps.values()) for (const m of entry.meshes) m.visible = false
+        light.mapLamps.removeChildren()
+        light.gainLamps.removeChildren()
+        const spill = part => name => {
+            const id = part + ',' + name
+            let s = light.spills.get(id)
+            if (!s) {
+                const sprite = L.spillSprite(part, name)
+                // A copy: Canvas 2D's sprite canvas is rebuilt in place for another hex radius.
+                const copy = document.createElement('canvas')
+                copy.width = sprite.surface.width
+                copy.height = sprite.surface.height
+                copy.getContext('2d').drawImage(sprite.surface, 0, 0)
+                light.spills.set(id, s = {texture: this.lightTexture(copy), left: sprite.left, top: sprite.top, width: sprite.width, height: sprite.height})
+                ++this.lightWork.lampTextures
+            }
+            return s
+        }
+        for (const {x, y, pos, name} of sources) {
+            const id = x + ',' + y + ',' + name
+            let entry = light.lamps.get(id)
+            if (!entry) {
+                const lamp = L.LAMP[name] || L.LAMP.goldmine, meshes = []
+                const quad = (s, blend, target) => {
+                    const m = this.lightQuad(s.texture, pos.x + s.left, pos.y + s.top, s.width, s.height, lamp.spill, blend)
+                    m.__target = target
+                    meshes.push(m)
+                }
+                if (lamp.like) {
+                    quad(spill('map')(name), PIXI.BLEND_MODES.ADD, 'map')
+                    quad(spill('gain')(name), PIXI.BLEND_MODES.MULTIPLY, 'map')
+                }
+                else {
+                    quad(spill('map')(name), PIXI.BLEND_MODES.NORMAL, 'map')
+                    quad(spill('gain')(name), PIXI.BLEND_MODES.NORMAL, 'gain')
+                }
+                light.lamps.set(id, entry = {meshes})
+                this.lightWork.lampSprites += meshes.length
+            }
+            for (const m of entry.meshes) {
+                m.visible = true
+                ;(m.__target === 'map' ? light.mapLamps : light.gainLamps).addChild(m)
+            }
+        }
+    },
+    // The map and gain render textures composited (the sun, then the shown lamps' sprites).
+    compositeLight(light) {
+        const r = this.app.renderer, gl = r.gl, modes = r.state.blendModes
+        const max = gl.MAX || (gl.getExtension('EXT_blend_minmax') || {}).MAX_EXT
+        if (max) modes[this.BLEND_MAX] = [gl.ONE, gl.ONE, gl.ONE, gl.ONE, max, max]
+        light.gainMax.visible = !!max
+        const s = light.scale, transform = new PIXI.Matrix(s, 0, 0, s, -light.bounds.left * s, -light.bounds.top * s)
+        r.render(light.mapScene, {renderTexture: light.map, clear: true, transform})
+        r.render(light.gainScene, {renderTexture: light.gain, clear: true, transform})
+        ++this.lightWork.composites
+    },
+    dropLight(g) {
+        const light = g.light
+        g.light = null
+        if (!light) return
+        for (const scene of [light.mapScene, light.gainScene]) scene.destroy({children: true})
+        for (const entry of light.lamps.values()) for (const m of entry.meshes) if (!m.destroyed) m.destroy()
+        for (const t of [light.sun.map, light.sun.gain]) t.destroy(true)
+        for (const s of light.spills.values()) s.texture.destroy(true)
+        light.map.destroy(true)
+        light.gain.destroy(true)
     },
     // The cells the GPU draws cleared on the frame's Canvas 2D canvas (ctx: the camera's transform), so this canvas under it
     // shows there: the drawn known cells' hexagons and the fogged cells' grout hexagons (1.02 r), one fill.
