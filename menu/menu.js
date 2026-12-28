@@ -151,7 +151,8 @@ class OtherSettingsTree {
     // Rows form a two-column grid: labels left-aligned at one x, boxes in one column to their right.
     // The rows and the back button below them are scaled to fit between the logo and the screen bottom.
     LABELS = ['always display hp bar', 'always display moves bar', 'move camera to undo target',
-        'use polished sprites', 'autoscout (online fog)', 'atmospheric visuals', 'animations', "replay others' moves"]
+        'use polished sprites', 'autoscout (online fog)', 'atmospheric visuals', 'animations', "replay others' moves",
+        'GPU renderer (trial)']
     // At the current WIDTH x HEIGHT; layout() reads them (TASK-1484: again on a screen resize).
     get BACK_HEIGHT() {
         return HEIGHT * 0.1
@@ -207,7 +208,8 @@ class OtherSettingsTree {
         })
         this.rowsBottom = this.FIRST_Y + count * intervalY
         ;[this.hpBarCheckBox, this.movesBarCheckBox, this.undoCheckBox, this.polishedSpritesCheckBox,
-            this.autoscoutCheckBox, this.atmosphericVisualsCheckBox, this.animationsCheckBox, this.replayCheckBox] = boxes
+            this.autoscoutCheckBox, this.atmosphericVisualsCheckBox, this.animationsCheckBox, this.replayCheckBox,
+            this.gpuRendererCheckBox] = boxes
 
         this.buttons = []
         this.buttons.push(...boxes)
@@ -248,6 +250,8 @@ class OtherSettingsTree {
         otherSettings.usePolishedSprites = this.polishedSpritesCheckBox.mark
         otherSettings.autoscout = this.autoscoutCheckBox.mark
         otherSettings.atmosphericVisuals = this.atmosphericVisualsCheckBox.mark
+        // TASK-1749: the GPU canvas (render/gpuRenderer.js) is made, shown or hidden by its next frame.
+        otherSettings.gpuRenderer = this.gpuRendererCheckBox.mark
         // 'animations' / 'replay others' moves': the shared rule (options/otherSettings.js applyAnimationSettings, also
         // the tutorial-20 panel's rows); it saves the settings.
         applyAnimationSettings(this.animationsCheckBox.mark, this.replayCheckBox.mark)
@@ -273,6 +277,7 @@ class OtherSettingsTree {
         this.animationsCheckBox.mark = animationsSettingOn()
         this.replayCheckBox.mark = otherSettings.replayOthers
         this.replayCheckBox.disabled = !this.animationsCheckBox.mark
+        this.gpuRendererCheckBox.mark = otherSettings.gpuRenderer
     }
     draw(ctx) {
         this.__updateButtonsByOtherSettings()

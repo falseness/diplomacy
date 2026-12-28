@@ -2018,6 +2018,9 @@ function gameLoop(frameTime) {
     } finally {
         gameLoopFrame = false
     }
+    // TASK-1749: the GPU canvas under the main canvas (otherSettings.gpuRenderer; off: hidden, nothing made).
+    if (typeof gpuRenderer !== 'undefined')
+        gameExit ? gpuRenderer.hide() : gpuRenderer.frame()
     if (gameExit) {
         gameExit = false
         lastGameFrameTime = undefined

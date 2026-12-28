@@ -19,6 +19,9 @@ class Settings {
         // contents of every cell one action can reveal at turn start; off -> every reveal waits for its ack. Sent
         // with game:open (OnlineSession.openGame).
         this.autoscout = true
+        // TASK-1749 (GPU renderer trial): a PixiJS WebGL canvas under the main canvas following the camera
+        // (render/gpuRenderer.js); off by default, off -> no WebGL canvas at all.
+        this.gpuRenderer = false
     }
     // Returns true when the stored dict was migrated (and should be saved once).
     fromJSON(dict) {
@@ -37,6 +40,7 @@ class Settings {
         this.replayOthers = dict.replayOthers !== false
         this.showReplays = dict.showReplays === true
         this.autoscout = dict.autoscout !== false
+        this.gpuRenderer = dict.gpuRenderer === true
         return migrate
     }
     toJSON() {
@@ -52,6 +56,7 @@ class Settings {
             replayOthers: this.replayOthers,
             showReplays: this.showReplays,
             autoscout: this.autoscout,
+            gpuRenderer: this.gpuRenderer,
             settingsVersion: Settings.VERSION
         }
     }
