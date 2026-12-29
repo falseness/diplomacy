@@ -6321,31 +6321,39 @@ class Grid extends SpritesGroup {
     }
     // TASK-1762: what the GPU renderer's retained sprites of cell (i, j) are drawn from (gpuRenderer.syncRetained: a cell is
     // recorded again when these change), in out (its length returned): unitCellValues (the units pass: unit, building, hp,
-    // bars, moves, production), then the buildings pass's and the rest of the units pass's inputs: fog, observation, the
-    // building and still unit drawn (none while a tween, attack or heal draws it) with their images and places, the bar's
-    // heal hiding and the town's glow.
+    // bars, moves, production; a town's production also lights its lamp), then the buildings pass's and the rest of the units
+    // pass's inputs: fog (and the landmark drawn then), observation, the building and its place, its image's name and team
+    // colour (teamColourImage's inputs), its bar's heal hiding, a goldmine's opening (its lamp), and the still unit drawn
+    // (none while a tween, attack or heal draws it) with its image's name and place. Read every frame for the cells in view:
+    // plain fields and cheap getters only.
     gpuCellValues(i, j, out) {
         let n = this.unitCellValues(i, j, out)
-        const cell = this.arr[i][j], building = cell.building, fogged = isFogOfWar && !this.fogOfWar[i][j]
-        out[n++] = fogged; out[n++] = building; out[n++] = building.killed
-        out[n++] = building.pos?.x; out[n++] = building.pos?.y
+        const cell = this.arr[i][j], building = cell.building, fogged = isFogOfWar && !this.fogOfWar[i][j], pos = building.pos
+        out[n++] = fogged; out[n++] = building; out[n++] = building.killed; out[n++] = pos && pos.x; out[n++] = pos && pos.y
         if (fogged) {
             out[n++] = typeof StaticNature !== 'undefined' && building instanceof StaticNature ? cachedImages[building.bodyImageName] :
                 isFogLandmark(building) ? cachedImages[this.getEntityBodyImageName(building)] : null
             out[n++] = this.fogPortalPreview(cell)
             return n
         }
-        const observed = this.observedBuilding(cell)
-        out[n++] = observed
-        out[n++] = building.notEmpty() ? this.getEntityBodyImage(building) : null
-        out[n++] = !!building.hasBar && !this.healBarHidden(building)
-        out[n++] = !!(building.name === 'town' && building.notEmpty() && typeof atmosphericLighting !== 'undefined' && atmosphericLighting.emitsLight(building))
-        const unit = this.getStillUnit(cell)
+        out[n++] = this.observedBuilding(cell)
+        out[n++] = building.isDemonPortal ? building.imageName : building.bodyImageName
+        out[n++] = cell.hexagon.playerColor
+        out[n++] = !!building.hasBar && this.healBarHidden(building)
+        out[n++] = building.name === 'goldmine' && building.isOpened
+        const unit = cell.unit.notEmpty() ? this.getStillUnit(cell) : undefined
         out[n++] = unit
         if (unit) {
-            out[n++] = this.getEntityBodyImage(unit); out[n++] = unit.pos?.x; out[n++] = unit.pos?.y
+            out[n++] = unit.bodyImageName; out[n++] = unit.pos?.x; out[n++] = unit.pos?.y
         }
         return n
+    }
+    // TASK-1762: whether cell (i, j)'s gpuCellValues can change only with its building, unit, fog or owner (gpuRenderer.syncRetained
+    // compares those four alone then): no unit, and a building with no bar, production, lamp or portal, not observed.
+    gpuCellInert(i, j) {
+        const cell = this.arr[i][j], b = cell.building
+        return !cell.unit.notEmpty() && !b.hasBar && !b.isDemonPortal && !b.isPreparingManufacture && !b.isBuildingProduction() &&
+            b.name !== 'goldmine' && b.name !== 'town' && !this.observedBuilding(cell)
     }
     // The cells of range (a drawRange) compared with the values kept for them (unitCellVals): every cell that draws otherwise
     // now dirties the unit sectors it reaches (its centre's box grown by drawRange's margin and a column) and keeps its new

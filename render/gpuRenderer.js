@@ -1272,9 +1272,14 @@ const gpuRenderer = {
         return texture
     },
     dropEntityBase(source, e) {
+        this.entityBases.delete(source)
+        // TASK-1762: one retained sprites still draw (their source resized) is destroyed when the last of them is (dropRecord).
+        if (e.refs > 0) {
+            e.orphan = true
+            return
+        }
         for (const t of e.frames.values()) t.destroy(false)
         e.base.destroy()
-        this.entityBases.delete(source)
         ++this.entityWork.released
     },
     // The layers (made once): the buildings' container (rendered into buildingTexture), the lit quad that draws it, the bloom's
@@ -1459,9 +1464,12 @@ const gpuRenderer = {
     // glow: Grid.drawTownGlowCell) is recorded on its own into the recorder (recordCell) and kept as sprites in world space, in
     // per-cell containers ordered as the passes visit the cells (board order), under world-space layer containers whose
     // transform is the camera's (retainedFrameSync): a camera move changes that transform alone, no op is recorded and no
-    // sprite laid out. The bloom (all the lit lamps of the board, none culled) is one record, made again when its lamps change.
+    // sprite laid out. The bloom (all the lit lamps of the board) is one record, made again when its lamps change (checked when a
+    // cell was recorded again); its sprites are shown when their world box meets the view (each lamp's multiply and screen is a
+    // draw call of its own: the whole board's 172 drew in 19 ms a frame on SwiftShader).
     // A cell is recorded again when what it draws from changes (Grid.gpuCellValues: unitCellValues and the buildings pass's
-    // inputs, compared each frame for the cells of the frame's drawRange, as unitSectorCheck compares them), and, while the
+    // inputs, compared each frame for the cells of the frame's drawRange, as unitSectorCheck compares them; an inert cell, no unit
+    // and a building with no bar, production, lamp or portal, by its building, unit, fog and owner alone), and, while the
     // camera rests, when its record depends on the camera and was made at another one: its rasters (vector drawing copied
     // out of the scratch canvas) and its device-sized images (SpriteCache's bars and texts) are made at the camera's scale and
     // sub-pixel phase, and its units pass draws otherwise at a level of detail (Grid.lod); between, during a move, it shows the
@@ -1488,7 +1496,7 @@ const gpuRenderer = {
     retainedKey(board) {
         const o = typeof otherSettings !== 'undefined' ? otherSettings : {}
         return [board.arr.length, board.arr[0].length, basis.r, typeof assets !== 'undefined' ? assets.size : 0, !!o.alwaysDisplayHPBar,
-            !!o.alwaysDisplayMovesBar, !!o.atmosphericVisuals, typeof gameSettings !== 'undefined' && gameSettings.drawFogLandmarks === true,
+            !!o.alwaysDisplayMovesBar, !!o.atmosphericVisuals, !!o.usePolishedSprites, typeof gameSettings !== 'undefined' && gameSettings.drawFogLandmarks === true,
             typeof isFogOfWar !== 'undefined' && !!isFogOfWar].join('|')
     },
     RETAIN_SEGMENTS: ['buildings', 'units', 'bars', 'glow'],
@@ -1509,13 +1517,27 @@ const gpuRenderer = {
         const resting = !!last && last.a === cam.a && last.b === cam.b && last.c === cam.c && last.d === cam.d && last.e === cam.e && last.f === cam.f
         S.last = cam
         const F = S.frame = {ops: 0, images: 0, rasters: 0, cells: 0, changed: 0, stale: 0, relaid: 0, bloom: false, full: false, resting}
-        const arr = board.arr, h = arr[0].length, out = S.scratch
+        const arr = board.arr, h = arr[0].length, out = S.scratch, at = S.at || (S.at = new Array(arr.length * h))
         const full = !S.full
         const i0 = full ? 0 : range.i0, i1 = full ? arr.length : range.i1, j0 = full ? 0 : range.j0, j1 = full ? h : range.j1
-        for (let i = i0; i < i1; ++i)
+        // An inert cell (no unit; a building with no bar, production, lamp or portal: Grid.gpuCellInert) draws the same while its
+        // building, unit, fog and owner do: those four compared alone (most of the board's cells), the others' values in full.
+        // Not while an online observation shows buildings as last seen (observedBuilding).
+        const fogOn = !!isFogOfWar, fog = board.fogOfWar
+        const fast = !(typeof onlineObservation !== 'undefined' && onlineObservation.board === board)
+        for (let i = i0; i < i1; ++i) {
+            const col = arr[i]
             for (let j = j0; j < j1; ++j) {
-                const n = board.gpuCellValues(i, j, out), index = i * h + j
-                let c = S.cells.get(index)
+                const index = i * h + j, cell = col[j]
+                let c = at[index]
+                if (fast && c && c.inert && cell.building === c.fb && cell.unit === c.fu && cell.building.killed === c.fk &&
+                        cell.hexagon.playerColor === c.fo && (fogOn && !fog[i][j]) === c.ff) {
+                    if (!resting || !this.retainedStale(c, cam)) continue
+                    ++F.stale
+                    this.recordCell(board, c, cam, rec)
+                    continue
+                }
+                const n = board.gpuCellValues(i, j, out)
                 let same = !!c && c.values.length === n
                 for (let k = 0; k < n && same; ++k) same = Object.is(c.values[k], out[k])
                 if (same) {
@@ -1523,37 +1545,57 @@ const gpuRenderer = {
                     ++F.stale
                 }
                 else if (c) ++F.changed
-                if (!c) S.cells.set(index, c = {index, i, j, values: null, segs: null, info: null, cam: null, dep: false, lodDep: false})
-                c.values = out.slice(0, n)
+                if (!c) {
+                    c = {index, i, j, values: null, segs: null, info: null, cam: null, dep: false, lodDep: false, inert: false, fb: null, fu: null, fk: false, fo: null, ff: false}
+                    S.cells.set(index, c)
+                    at[index] = c
+                }
+                if (!same) {
+                    c.values = out.slice(0, n)
+                    c.fb = cell.building
+                    c.fu = cell.unit
+                    c.fk = cell.building.killed
+                    c.fo = cell.hexagon.playerColor
+                    c.ff = fogOn && !fog[i][j]
+                    c.inert = board.gpuCellInert(i, j)
+                }
                 this.recordCell(board, c, cam, rec)
             }
+        }
         if (full) {
             S.full = true
             F.full = true
             ++RW.full
         }
-        // The bloom: its lamps' places, names, buildings and images.
+        // The bloom, compared when a cell was recorded again (a lamp lit or put out, built, destroyed or observed changes its cell's
+        // values: Grid.gpuCellValues) or none is kept.
         if (typeof atmosphericLighting !== 'undefined' && otherSettings.atmosphericVisuals) {
-            const L = atmosphericLighting, sources = L.collect(board, false, false).sources, parts = []
-            for (const src of sources) {
-                const b = L.lampBuilding(board, src)
-                parts.push(src.x, src.y, src.name, src.pos && src.pos.x, src.pos && src.pos.y, b, b && cachedImages[board.getEntityBodyImageName(b)], b && b.pos)
-            }
-            const B = S.bloom
-            let same = !!B && B.values.length === parts.length
-            for (let k = 0; k < parts.length && same; ++k) same = Object.is(B.values[k], parts[k])
-            if (!same) this.recordBloom(board, parts, cam, rec)
+            if (!S.bloom || F.changed || F.full) this.syncBloom(board, cam, rec)
         }
         else if (S.bloom) this.dropRecord(S.bloom), S.bloom = null
-        // Visible: the cells of range, as the passes draw them.
-        if (!S.range || F.ops || range.i0 !== S.range.i0 || range.i1 !== S.range.i1 || range.j0 !== S.range.j0 || range.j1 !== S.range.j1) {
-            S.range = {i0: range.i0, i1: range.i1, j0: range.j0, j1: range.j1}
+        // Visible: the cells of range, as the passes draw them (a record made this frame was shown by the range before: recordCell;
+        // a new range shows and hides the cells it gained and lost).
+        const was = S.range
+        if (!was || F.full) {
             for (const seg of this.RETAIN_SEGMENTS)
                 for (const box of roots.cells[seg].children) {
                     const c = box.__cell
                     box.visible = c.i >= range.i0 && c.i < range.i1 && c.j >= range.j0 && c.j < range.j1
                 }
         }
+        else if (range.i0 !== was.i0 || range.i1 !== was.i1 || range.j0 !== was.j0 || range.j1 !== was.j1) {
+            const i0 = Math.min(was.i0, range.i0), i1 = Math.max(was.i1, range.i1), j0 = Math.min(was.j0, range.j0), j1 = Math.max(was.j1, range.j1)
+            for (let i = i0; i < i1; ++i) {
+                const rowWas = i >= was.i0 && i < was.i1, rowNow = i >= range.i0 && i < range.i1
+                for (let j = j0; j < j1; ++j) {
+                    const now = rowNow && j >= range.j0 && j < range.j1
+                    if (now === (rowWas && j >= was.j0 && j < was.j1)) continue
+                    const c = S.cells.get(i * h + j)
+                    if (c && c.segs) for (const seg in c.segs) c.segs[seg].visible = now
+                }
+            }
+        }
+        S.range = {i0: range.i0, i1: range.i1, j0: range.j0, j1: range.j1}
         // The production texts the recorded cells of range set, set again (drawCellText draws and clears them).
         for (const index of S.info) {
             const c = S.cells.get(index)
@@ -1570,6 +1612,18 @@ const gpuRenderer = {
         const ms = performance.now() - t0
         RW.ms = (RW.ms || 0) + ms
         this.frameWork.retainMs = (this.frameWork.retainMs || 0) + ms
+    },
+    // The bloom's lamps (places, names, buildings and images) compared with its record's, recorded again when they differ.
+    syncBloom(board, cam, rec) {
+        const L = atmosphericLighting, sources = L.collect(board, false, false).sources, parts = []
+        for (const src of sources) {
+            const b = L.lampBuilding(board, src)
+            parts.push(src.x, src.y, src.name, src.pos && src.pos.x, src.pos && src.pos.y, b, b && cachedImages[board.getEntityBodyImageName(b)], b && b.pos)
+        }
+        const B = this.retained.bloom
+        let same = !!B && B.values.length === parts.length
+        for (let k = 0; k < parts.length && same; ++k) same = Object.is(B.values[k], parts[k])
+        if (!same) this.recordBloom(board, parts, cam, rec)
     },
     // Whether c's record (all its cells' parts) was made at a camera other than cam where that matters.
     retainedStale(c, cam) {
@@ -1696,7 +1750,7 @@ const gpuRenderer = {
             else {
                 const texture = this.entityTexture(op), e = this.entityBases.get(op.source)
                 if (e) e.refs = (e.refs || 0) + 1
-                sprite.__base = op.source
+                sprite.__base = e
                 sprite.texture = texture
                 sprite.blendMode = PIXI.BLEND_MODES[op.blend]
                 sprite.alpha = op.alpha
@@ -1706,6 +1760,10 @@ const gpuRenderer = {
                 ++F.images
             }
             sprite.transform.setFromMatrix(m)
+            // (its world box: the bloom's sprites are culled by it, retainedFrameSync)
+            const fw = sprite.texture.frame.width, fh = sprite.texture.frame.height
+            const xs = [m.tx, m.tx + m.a * fw, m.tx + m.c * fh, m.tx + m.a * fw + m.c * fh], ys = [m.ty, m.ty + m.b * fw, m.ty + m.d * fh, m.ty + m.b * fw + m.d * fh]
+            sprite.__box = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]
             box.addChild(sprite)
             ++F.ops
             ++F.relaid
@@ -1744,8 +1802,13 @@ const gpuRenderer = {
                     ++this.retainWork.released
                 }
                 else if (sprite.__base) {
-                    const e = this.entityBases.get(sprite.__base)
-                    if (e) e.refs = Math.max(0, (e.refs || 0) - 1)
+                    const e = sprite.__base
+                    e.refs = Math.max(0, (e.refs || 0) - 1)
+                    if (e.orphan && !e.refs) {
+                        for (const t of e.frames.values()) t.destroy(false)
+                        e.base.destroy()
+                        ++this.entityWork.released
+                    }
                 }
             }
             if (box.parent) box.parent.removeChild(box)
@@ -1779,6 +1842,16 @@ const gpuRenderer = {
             box.transform.setFromMatrix(new PIXI.Matrix(t.a, t.b, t.c, t.d, t.e, t.f))
         }
         if (!on) return
+        // The bloom's sprites shown when their world box meets the view (the whole board's lamps are recorded: the pass draws
+        // only those within reach of the canvas, and each lamp's multiply and screen is a draw call of its own).
+        const bloom = S.bloom && S.bloom.segs && S.bloom.segs.bloom
+        if (bloom) {
+            const r = this.app.renderer, x0 = -t.e / t.a, y0 = -t.f / t.d, x1 = (r.width - t.e) / t.a, y1 = (r.height - t.f) / t.d
+            for (const sprite of bloom.children) {
+                const b = sprite.__box
+                sprite.visible = b[2] >= x0 && b[0] <= x1 && b[3] >= y0 && b[1] <= y1
+            }
+        }
         for (const [source, e] of this.entityBases)
             if (e.refs > 0 && e.version !== source.contentVersion) {
                 e.base.update()
