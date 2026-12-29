@@ -40,4 +40,22 @@ function circleTestBands(R, humans, size) {
     return {core, middleInner, E, ringInner, ringOuter};
 }
 
-module.exports = {circleTestBands};
+// Neutral-town deal: ceil(half) of 2/4/5 per human, ceil(n/2) of them near ('gap') and the rest distant
+// (tiny: far; normal: far, ring; big: far, ring, elite); every human floor/ceil(n/humans) towns,
+// assignments in slot order with kinds ordered gap, far, ring, elite.
+const PER_HUMAN = {tiny: 2, normal: 4, big: 5}, DISTANT = {tiny: ['far'], normal: ['far', 'ring'], big: ['far', 'ring', 'elite']};
+const ORDER = ['gap', 'far', 'ring', 'elite'];
+function circleTestNeutralDeal(assignments, humans, size) {
+    const n = Math.ceil(humans * PER_HUMAN[size] / 2), near = assignments.filter(a => a.kind === 'gap').length;
+    const perSlot = [...Array(humans)].map((_, i) => assignments.filter(a => a.slot === i + 1).length);
+    const sorted = assignments.every((a, k) => !k || assignments[k - 1].slot < a.slot ||
+        (assignments[k - 1].slot === a.slot && ORDER.indexOf(assignments[k - 1].kind) <= ORDER.indexOf(a.kind)));
+    const detail = {n, placed: assignments.length, near, nearExpected: Math.ceil(n / 2), perSlot,
+        kinds: assignments.map(a => `${a.slot}:${a.kind}`)};
+    return {detail, pass: assignments.length === n && near === Math.ceil(n / 2) &&
+        assignments.every(a => a.kind === 'gap' || DISTANT[size].includes(a.kind)) &&
+        perSlot.every(c => c === Math.floor(n / humans) || c === Math.ceil(n / humans)) &&
+        perSlot.reduce((a, b) => a + b, 0) === n && sorted};
+}
+
+module.exports = {circleTestBands, circleTestNeutralDeal};

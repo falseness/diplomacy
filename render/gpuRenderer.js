@@ -1495,7 +1495,7 @@ const gpuRenderer = {
     // Called by Grid.drawGpuBoard after beginEntities: the cells of range compared (all of them the first time) and recorded
     // again where needed, the bloom's lamps compared; the frame's counts in retained.frame.
     syncRetained(board, main, range) {
-        const rec = this.recorder, t = main.getTransform()
+        const t0 = performance.now(), rec = this.recorder, t = main.getTransform()
         const RW = this.retainWork, roots = this.retainedLayers()
         let S = this.retained
         const key = this.retainedKey(board)
@@ -1567,6 +1567,9 @@ const gpuRenderer = {
         RW.records += F.cells
         RW.changed += F.changed
         RW.stale += F.stale
+        const ms = performance.now() - t0
+        RW.ms = (RW.ms || 0) + ms
+        this.frameWork.retainMs = (this.frameWork.retainMs || 0) + ms
     },
     // Whether c's record (all its cells' parts) was made at a camera other than cam where that matters.
     retainedStale(c, cam) {

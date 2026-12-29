@@ -250,6 +250,7 @@ const circleHexDistance = (a, b) => circleGeometry.coopHexLayer(a.x, a.y, {q: b.
 // Target hex distance between human towns, and seeded ring walks tried per spacing before relaxing it.
 const CIRCLE_START_SPACING = 12
 const CIRCLE_START_ATTEMPTS = 64
+const CIRCLE_TEAM_ARC = 120
 
 function circleShuffler(seed) {
     const rng = createCircleRandom(seed >>> 0)
@@ -407,7 +408,9 @@ function circleRepairField(distance, origin, adjacentStart, adjacent, enter, exp
 // from one seeded shuffler. A walk greedily keeps a ring cell at hex distance
 // >= S and Chebyshev >= 3 from every town already kept, and succeeds once
 // `humans` towns are kept. If every walk fails, S drops by one; Chebyshev >= 3
-// is never relaxed. ring.spacing is the S achieved. Slots follow ring order.
+// is never relaxed. A kept set also needs every town's nearest other town (hex
+// distance) within CIRCLE_TEAM_ARC degrees of it around the centre, so neighbours
+// fit in one third of the map. ring.spacing is the S achieved. Slots follow ring order.
 // Each town's 3x3 neighbourhood is reserved.
 function placeCircleStarts(plan, colorOf = typeof coopPlayerColor === 'function' ? coopPlayerColor : null) {
     if (typeof colorOf !== 'function') throw new TypeError('Circle starts require coopPlayerColor')
@@ -416,6 +419,14 @@ function placeCircleStarts(plan, colorOf = typeof coopPlayerColor === 'function'
     const ring = circleRingOrder(plan, plan.regions.townRing), N = ring.length
     const shuffle = circleShuffler(plan.seed ^ 0x9e3779b9), walks = []
     const walkOf = a => walks[a] || (walks[a] = shuffle([...Array(N).keys()]))
+    // Ring indices run around the ring, so arc degrees = index gap x 360 / N.
+    const arc = (a, b) => Math.min(Math.abs(a - b), N - Math.abs(a - b)) * 360 / N
+    const teamed = kept => kept.every(k => {
+        const others = kept.filter(j => j !== k)
+        if (!others.length) return true
+        const d = Math.min(...others.map(j => circleHexDistance(ring[k], ring[j])))
+        return others.some(j => circleHexDistance(ring[k], ring[j]) === d && arc(k, j) <= CIRCLE_TEAM_ARC)
+    })
     let indices = null, spacing = null
     for (let S = CIRCLE_START_SPACING; S >= 0 && !indices; S--) {
         for (let attempt = 0; attempt < Math.min(CIRCLE_START_ATTEMPTS, N) && !indices; attempt++) {
@@ -424,7 +435,7 @@ function placeCircleStarts(plan, colorOf = typeof coopPlayerColor === 'function'
                 if (kept.length === humans) break
                 if (kept.every(j => circleHexDistance(ring[k], ring[j]) >= S && circleChebyshev(ring[k], ring[j]) >= 3)) kept.push(k)
             }
-            if (kept.length === humans) { indices = kept.sort((a, b) => a - b); spacing = S }
+            if (kept.length === humans && teamed(kept)) { indices = kept.sort((a, b) => a - b); spacing = S }
         }
     }
     if (!indices) throw new Error(`Circle has no town ring sites: size=${plan.size} humans=${humans}`)
@@ -449,15 +460,21 @@ const CIRCLE_NEUTRAL_TARGET = 2
 const CIRCLE_MINE_CLEARANCE = 4
 const CIRCLE_NEUTRAL_SPACING = 5
 const CIRCLE_EXPANSION_PASSES = 6
-// Neutral-town kinds per human by size, and hex distance windows from the owner's town.
-const CIRCLE_NEUTRAL_KINDS = Object.freeze({tiny: Object.freeze(['gap', 'far']), normal: Object.freeze(['gap', 'far', 'ring', 'ring']),
-    big: Object.freeze(['gap', 'far', 'ring', 'ring', 'elite'])})
+// Neutral towns: counts.neutralTowns in all, ceil(half) of them 'near' ('gap', next to the owner's town) and the
+// rest 'distant', each drawn at random from the size's distant kinds. Placement order of the kinds within a human.
+const CIRCLE_NEAR_KIND = 'gap'
+const CIRCLE_DISTANT_KINDS = Object.freeze({tiny: Object.freeze(['far']), normal: Object.freeze(['far', 'ring']),
+    big: Object.freeze(['far', 'ring', 'elite'])})
+const CIRCLE_KIND_ORDER = Object.freeze(['gap', 'far', 'ring', 'elite'])
 const CIRCLE_GAP_HEX = Object.freeze({min: 5, max: 9})
 const CIRCLE_FAR_GAP_HEX = Object.freeze({min: 10, max: 15})
 const CIRCLE_RING_HEX = Object.freeze({min: 5, max: 10})
 
-// Neutral towns and every gold mine after placeCircleStarts. Each human gets
-// the neutral-town kinds of CIRCLE_NEUTRAL_KINDS[size], placed in slot order:
+// Neutral towns and every gold mine after placeCircleStarts. The neutral towns are dealt
+// at random: ceil(n/2) near ('gap') and floor(n/2) distant kinds (CIRCLE_DISTANT_KINDS[size],
+// one drawn per town), shuffled and handed out round robin from a random human, so every
+// human gets floor or ceil(n/humans) towns and not every human has a near one. Placed in slot
+// order, kinds in CIRCLE_KIND_ORDER:
 // 'gap' has its whole 3x3 at ringOuter < layer <= R and hex distance
 // CIRCLE_GAP_HEX from its owner's town; 'far' uses the gap sites, preferring
 // hex distance CIRCLE_FAR_GAP_HEX and otherwise taking the valid gap site whose
@@ -470,9 +487,8 @@ const CIRCLE_RING_HEX = Object.freeze({min: 5, max: 10})
 // the wall layers are tried first (mines too, within their spread tier). Every 3x3 is inside the radius, clear of
 // reservations and other neutral 3x3s, at hex distance >= CIRCLE_NEUTRAL_SPACING
 // from every other neutral town; gap, far and ring towns are not strictly closer to
-// another human's town than to their owner's. Candidates are shuffled, and a
-// pass must leave the spread of each human's nearest neutral-town path within
-// CIRCLE_ACCESS_DISPARITY. Mines are all neutral (owner 0), outside the elite
+// another human's town than to their owner's. Candidates are shuffled; the neutral
+// towns are deliberately uneven, so no nearest-path spread is required of them. Mines are all neutral (owner 0), outside the elite
 // core (layer > E), off reservations and at hex distance >= CIRCLE_MINE_CLEARANCE
 // from every human town, chosen greedily for the lowest nearest-mine path
 // spread. Paths treat layer > R and other humans' towns as solid; neutral towns
@@ -543,7 +559,16 @@ function placeCircleExpansions(plan, starts) {
     const boxOnWall = id => box(id).some(c => onWall(idOf(c))) ? 1 : 0
     const offWallFirst = (list, touches) => list.map((id, i) => [id, i, touches(id)])
         .sort((a, b) => a[2] - b[2] || a[1] - b[1]).map(e => e[0])
-    const kinds = CIRCLE_NEUTRAL_KINDS[plan.size], neutralAssignments = []
+    const neutralAssignments = []
+    // One deal of the neutral-town kinds: [{slot index, kind}] in slot order, kinds in CIRCLE_KIND_ORDER.
+    const dealNeutral = () => {
+        const n = counts.neutralTowns, near = Math.ceil(n / 2), distant = CIRCLE_DISTANT_KINDS[plan.size]
+        const kinds = shuffle([...Array(n)].map((_, k) => k < near ? CIRCLE_NEAR_KIND
+            : distant[shuffle([...distant.keys()])[0]]))
+        const order = shuffle([...Array(humans).keys()])
+        return kinds.map((kind, k) => ({i: order[k % humans], kind}))
+            .sort((a, b) => a.i - b.i || CIRCLE_KIND_ORDER.indexOf(a.kind) - CIRCLE_KIND_ORDER.indexOf(b.kind))
+    }
     const within = (d, range) => d >= range.min && d <= range.max
     const byHex = (list, hexOf) => list.map(id => [id, hexOf(id)]).sort((p, q) => p[1] - q[1]).map(p => p[0])
     // Hex distance from each human town to every cell, shared by all passes.
@@ -553,7 +578,7 @@ function placeCircleExpansions(plan, starts) {
     const placeNeutral = () => {
         neutral.length = 0; neutralAssignments.length = 0
         const taken = new Set()
-        for (let i = 0; i < humans; i++) for (const kind of kinds) {
+        for (const {i, kind} of dealNeutral()) {
             const hexOf = id => townHex[i][id]
             const valid = sites[kind === 'far' ? 'gap' : kind].filter(id => !box(id).some(c => taken.has(idOf(c)))
                 && !neutral.some(n => circleHexDistance(cell(id), cell(n)) < CIRCLE_NEUTRAL_SPACING)
@@ -581,7 +606,7 @@ function placeCircleExpansions(plan, starts) {
             }
             if (!placed) return false
         }
-        return !neutral.length || spread(nearestNeutral(fields())) <= CIRCLE_ACCESS_DISPARITY
+        return true
     }
     if (![...Array(CIRCLE_EXPANSION_PASSES)].some(placeNeutral))
         throw new Error(`Circle has no fair neutral town layout: size=${plan.size} humans=${humans} seed=${plan.seed}`)
@@ -592,33 +617,6 @@ function placeCircleExpansions(plan, starts) {
         if (towns.every(t => circleHexDistance(cell(id), t) >= CIRCLE_MINE_CLEARANCE)) mineSites.push(id)
     }
     const nearestMine = d => d.map(di => Math.min(...[...mineIds].map(id => di[id] < 0 ? Infinity : di[id])))
-    const neutralFair = d => !neutral.length || spread(nearestNeutral(d)) <= CIRCLE_ACCESS_DISPARITY
-    // neutralFair(fields()) without full fields: the first neutral town a BFS discovers is the nearest one.
-    const neutralMask = new Uint8Array(side * side), stopDistance = new Int32Array(side * side)
-    for (const id of neutral) neutralMask[id] = 1
-    const nearestNeutralFrom = (i, endpoints) => {
-        stopDistance.fill(-1)
-        let tail = 1
-        queue[0] = townIds[i]; stopDistance[townIds[i]] = 0
-        for (let k = 0; k < tail; k++) {
-            const cid = queue[k]
-            if (k > 0 && endpoints[cid]) continue
-            for (let j = adjacentStart[cid]; j < adjacentStart[cid + 1]; j++) {
-                const id = adjacent[j]
-                if (stopDistance[id] >= 0 || townMask[id]) continue
-                stopDistance[id] = stopDistance[cid] + 1
-                if (neutralMask[id]) return stopDistance[id]
-                queue[tail++] = id
-            }
-        }
-        return Infinity
-    }
-    const neutralFairNow = () => {
-        if (!neutral.length) return true
-        const endpoints = new Uint8Array(side * side)
-        for (const id of [...mineIds, ...neutral]) endpoints[id] = 1
-        return spread(towns.map((_, i) => nearestNeutralFrom(i, endpoints))) <= CIRCLE_ACCESS_DISPARITY
-    }
     // fields() after one more mine: the previous step's fields updated in place for that mine (circleRepairField).
     const repairScratch = circleRepairScratch(side * side), mineEndpoints = new Uint8Array(side * side)
     const fieldsAfter = (previous, mine) => {
@@ -654,14 +652,14 @@ function placeCircleExpansions(plan, starts) {
             search: for (const tier of [...tiers.keys()].sort((a, b) => a - b)) {
                 for (const id of offWallFirst(shuffle(tiers.get(tier)), onWall)) {
                     mineIds.add(id)
-                    if (connected() && neutralFairNow()) { placed = true; lastMine = id; break search }
+                    if (connected()) { placed = true; lastMine = id; break search }
                     mineIds.delete(id)
                 }
             }
             if (!placed) return false
         }
         const d = fields(), nearest = nearestMine(d)
-        return nearest.every(Number.isFinite) && spread(nearest) <= CIRCLE_ACCESS_DISPARITY && neutralFair(d)
+        return nearest.every(Number.isFinite) && spread(nearest) <= CIRCLE_ACCESS_DISPARITY
     }
     if (![...Array(CIRCLE_EXPANSION_PASSES)].some(placeMines))
         throw new Error(`Circle has no fair mine layout: size=${plan.size} humans=${humans} seed=${plan.seed}`)
@@ -992,7 +990,7 @@ function placeCircleTerrain(plan, layout) {
         }
         if (!townIds.every((t, i) => { field(t, i); return targets.every(id => distances[i][id] >= 0) })) return false
         Object.assign(spreads, {mines: nearestSpread(mineIds), neutralTowns: nearestSpread(neutralIds), portals: nearestSpread(portalIds)})
-        if (spreads.mines > CIRCLE_ACCESS_DISPARITY || spreads.neutralTowns > CIRCLE_ACCESS_DISPARITY) return false
+        if (spreads.mines > CIRCLE_ACCESS_DISPARITY) return false
         distances.forEach((d, i) => committed[i].set(d))
         committedBlocked.set(blocked); hasCommitted = true
         return true

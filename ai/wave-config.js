@@ -1,8 +1,8 @@
 // Default portal durability (uncategorized portals, DemonPortal.maxHP); wave production uses the six-category schedule below.
-const COOP_PORTAL_HEALTH = 15;
-// Common (melee/ranged) portals have 9 HP; elite (siege/heavy/chaos/mage/cavalry) portals have 15.
-const COOP_COMMON_PORTAL_HEALTH = 9;
-const COOP_ELITE_PORTAL_HEALTH = 15;
+const COOP_PORTAL_HEALTH = 6;
+// Every portal has 6 HP: common (melee/ranged) and elite (siege/heavy/chaos/mage/cavalry) alike.
+const COOP_COMMON_PORTAL_HEALTH = 6;
+const COOP_ELITE_PORTAL_HEALTH = 6;
 const COOP_COMMON_PORTAL_CATEGORIES = Object.freeze(['melee', 'ranged']);
 const COOP_ELITE_PORTAL_CATEGORIES = Object.freeze(['siege', 'heavy', 'chaos', 'mage', 'cavalry']);
 

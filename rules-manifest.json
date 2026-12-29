@@ -1,7 +1,7 @@
 {
   "format": 1,
   "algorithm": "sha256(path NUL bytes NUL ...)",
-  "rulesVersion": "84134b9020fb6384d1991563fb87cec918cee1de9f8d5dd3488150b61c1cc7c2",
+  "rulesVersion": "dea014bc3fbfdab3ad473b502342541b518642a49c1ac0df10997a92de7b33ac",
   "scripts": [
     {
       "path": "options/assert.js",
@@ -100,8 +100,8 @@
     },
     {
       "path": "ai/coop-map-scaling.js",
-      "sha256": "f88df83c62e83b81166d9a4e29b26fd8b74058b2930127c69ddaa23ae67c5e5f",
-      "bytes": 6532
+      "sha256": "ceafb17973e2c3293de98adc78fe4ed7c4e216fe55a32fe0d7f1ccfbdf70dd1b",
+      "bytes": 6671
     },
     {
       "path": "ai/coop-hex-geometry.js",
@@ -110,13 +110,13 @@
     },
     {
       "path": "ai/coop-circle-plan.js",
-      "sha256": "41688e167b10974a7a5c908cd61b8b5be7abc8f94eb6c38aa9776d77783b90a3",
-      "bytes": 69165
+      "sha256": "7e6f05767fe146595f3b0478d31659037407e7144534432e7634fddb28aae5db",
+      "bytes": 69381
     },
     {
       "path": "ai/generateMap.js",
-      "sha256": "e6f90b56949197bab3273707cf3f635f9fa9ff24058c925e9658f0be1f76a583",
-      "bytes": 189224
+      "sha256": "b7721bf1a92516221e64e2bd61ac17a0af23bfdf054eedafb178d950b98032b8",
+      "bytes": 189223
     },
     {
       "path": "render/loadassets.js",
@@ -310,8 +310,8 @@
     },
     {
       "path": "groups/grid.js",
-      "sha256": "57a72dab10076207c12be3d9003df01c4746bbee7b8cdf556b0d55bba6be8ed2",
-      "bytes": 970449
+      "sha256": "851b3cbd55d0e566382f4f6981dd861154cd1b7491e132b1c4a354afbb972ce1",
+      "bytes": 973268
     },
     {
       "path": "sprites/entities/hpBar.js",
@@ -480,8 +480,8 @@
     },
     {
       "path": "ai/wave-config.js",
-      "sha256": "3bab81d9833528b0a239dc09a2366b96a35558ff74eccd754300b6c7ea576671",
-      "bytes": 4582
+      "sha256": "4a5f1ca39ef2e2137b7407a0a0691a556df52b6f208536f8e7edf780ae67c510",
+      "bytes": 4578
     },
     {
       "path": "ai/wave-composition.js",

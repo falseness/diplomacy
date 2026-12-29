@@ -74,7 +74,8 @@ function getCoopMapScaling(initialHumanCount, size = 'normal') {
     const preset = COOP_SCALING_PRESETS[size]
     const side = Math.max(preset.minSide, Math.ceil(preset.baseSide * Math.sqrt(initialHumanCount / 4)))
     const area = side * side
-    const objects = initialHumanCount * preset.objectsPerHuman
+    // Half the neutral towns of objectsPerHuman (rounded up): near and distant ones dealt at random (coop-circle-plan.js).
+    const objects = Math.ceil(initialHumanCount * preset.objectsPerHuman / 2)
     const portalCategories = Object.fromEntries(COOP_PORTAL_CATEGORY_ORDER.map(category => [category, initialHumanCount * COOP_PORTALS_PER_HUMAN[category] +
         (category === 'heavy' ? COOP_EXTRA_HEAVY_PORTALS : 0)]))
     return {size, initialHumanCount, side, mapSize: {x: side, y: side}, area,
