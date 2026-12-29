@@ -458,6 +458,10 @@ function placeCircleStarts(plan, colorOf = typeof coopPlayerColor === 'function'
 const CIRCLE_ACCESS_DISPARITY = 4
 const CIRCLE_NEUTRAL_TARGET = 2
 const CIRCLE_MINE_CLEARANCE = 4
+// Every mine at hex distance >= CIRCLE_MINE_FAR (more than 11) from every human town.
+const CIRCLE_MINE_FAR = 12
+const CIRCLE_MINE_BAND = Object.freeze({min: 12, max: 16})
+const CIRCLE_MINE_BAND_STEP = 4
 const CIRCLE_NEUTRAL_SPACING = 5
 const CIRCLE_EXPANSION_PASSES = 6
 // Neutral towns: counts.neutralTowns in all, ceil(half) of them 'near' ('gap', next to the owner's town) and the
@@ -490,8 +494,13 @@ const CIRCLE_RING_HEX = Object.freeze({min: 5, max: 10})
 // another human's town than to their owner's. Candidates are shuffled; the neutral
 // towns are deliberately uneven, so no nearest-path spread is required of them. Mines are all neutral (owner 0), outside the elite
 // core (layer > E), off reservations and at hex distance >= CIRCLE_MINE_CLEARANCE
-// from every human town, chosen greedily for the lowest nearest-mine path
-// spread. Paths treat layer > R and other humans' towns as solid; neutral towns
+// from every human town. Mines are dealt: mine k belongs to human k % humans and
+// sits on a site no nearer to another human's town and at hex distance >= CIRCLE_MINE_FAR
+// from every human town, preferring hex distance CIRCLE_MINE_BAND from its owner's town
+// plus CIRCLE_MINE_BAND_STEP per earlier round, else the nearest such site. Without one
+// (crowded maps) the mine goes on the wall layer between the core and the middle ring
+// (core + 1); failing that, the site with the lowest nearest-mine path spread. The final nearest-mine
+// path spread stays within CIRCLE_ACCESS_DISPARITY. Paths treat layer > R and other humans' towns as solid; neutral towns
 // and mines are endpoints. Passable connectivity is re-checked after every placement.
 function placeCircleExpansions(plan, starts) {
     const {side, humans, radius, center, counts} = plan, elite = plan.regions.elite
@@ -616,6 +625,9 @@ function placeCircleExpansions(plan, starts) {
         if (layerOf(id) <= elite || layerOf(id) > radius || reserved.has(id) || townMask[id]) continue
         if (towns.every(t => circleHexDistance(cell(id), t) >= CIRCLE_MINE_CLEARANCE)) mineSites.push(id)
     }
+    // Fallback mine sites: the wall layer between the core and the middle ring (core + 1).
+    const innerMineSites = []
+    for (let id = 0; id < side * side; id++) if (layerOf(id) === core + 1 && !reserved.has(id) && !townMask[id]) innerMineSites.push(id)
     const nearestMine = d => d.map(di => Math.min(...[...mineIds].map(id => di[id] < 0 ? Infinity : di[id])))
     // fields() after one more mine: the previous step's fields updated in place for that mine (circleRepairField).
     const repairScratch = circleRepairScratch(side * side), mineEndpoints = new Uint8Array(side * side)
@@ -649,7 +661,24 @@ function placeCircleExpansions(plan, starts) {
                 tiers.get(tier).push(id)
             }
             let placed = false
-            search: for (const tier of [...tiers.keys()].sort((a, b) => a - b)) {
+            // Dealt: mine k belongs to human k % humans, on a site no nearer to another human's town, at hex
+            // distance CIRCLE_MINE_BAND from the owner's town, the band moving CIRCLE_MINE_BAND_STEP out per round.
+            const owner = k % humans, round = Math.floor(k / humans)
+            const lo = CIRCLE_MINE_BAND.min + round * CIRCLE_MINE_BAND_STEP, hi = CIRCLE_MINE_BAND.max + round * CIRCLE_MINE_BAND_STEP
+            const far = id => !mineIds.has(id) && townHex.every(hex => hex[id] >= CIRCLE_MINE_FAR)
+            const own = mineSites.filter(id => far(id) && townHex[owner][id] >= lo && townHex[owner][id] <= hi
+                && townHex.every(hex => hex[id] >= townHex[owner][id]))
+            // Then any owned site at least CIRCLE_MINE_FAR from every town, nearest first; then the inner wall layer.
+            const ownAny = byHex(shuffle(mineSites.filter(id => far(id) && townHex.every(hex => hex[id] >= townHex[owner][id]))),
+                id => townHex[owner][id])
+            const inner = shuffle(innerMineSites.filter(id => !mineIds.has(id)))
+            for (const id of [...offWallFirst(shuffle(own), onWall), ...ownAny, ...inner]) {
+                mineIds.add(id)
+                if (connected()) { placed = true; lastMine = id; break }
+                mineIds.delete(id)
+            }
+            // Fallback when the band has no connected site: the lowest nearest-mine spread tier.
+            if (!placed) search: for (const tier of [...tiers.keys()].sort((a, b) => a - b)) {
                 for (const id of offWallFirst(shuffle(tiers.get(tier)), onWall)) {
                     mineIds.add(id)
                     if (connected()) { placed = true; lastMine = id; break search }
