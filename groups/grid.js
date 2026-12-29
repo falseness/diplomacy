@@ -853,24 +853,7 @@ class Grid extends SpritesGroup {
         for (let i = range.i0; i < range.i1; ++i) {
             for (let j = range.j0; j < range.j1; ++j) {
                 mark?.(i, j)
-                if (isFogOfWar && !this.fogOfWar[i][j]) {
-                    if (buildings && this.spriteInPatchCells(this.arr[i][j].building))
-                        this.drawFogLandmark(ctx, this.arr[i][j].building)
-                    if (units && this.fogPortalPreview(this.arr[i][j]))
-                        this.arr[i][j].building.drawNextProduction(ctx)
-                    continue
-                }
-                let cell = this.arr[i][j]
-
-                if (!this.observedBuilding(cell)) {
-                    if (buildings && this.spriteInPatchCells(cell.building)) cell.building.draw(ctx)
-                    if (units && cell.building.hasBar && !this.lod && !this.healBarHidden(cell.building)) tmpBuildings.push(cell.building)
-                    if (units && !this.lod) this.drawProductionSilhouette(ctx, cell.building)
-                }
-                const unit = units && this.getStillUnit(cell)
-                // A level-of-detail frame (TASK-1375): the unit's cached body, no bars.
-                if (unit && this.lod) this.drawEntityBody(ctx, unit)
-                else if (unit) unit.draw(ctx)
+                this.drawOtherCell(ctx, i, j, buildings, units, tmpBuildings)
             }
         }
         mark?.(-1)
@@ -888,30 +871,53 @@ class Grid extends SpritesGroup {
         if (units)
             this.refreshCulledPortal(range)
     }
+    // TASK-1762: cell (i, j)'s part of drawOther's loop: buildings, its building (or fogged landmark); units, its fogged portal's
+    // preview, or its production silhouette and still unit (its building put in bars when its bar draws after the pass).
+    // The GPU renderer records each cell's part on its own (gpuRenderer.recordCell).
+    drawOtherCell(ctx, i, j, buildings, units, bars) {
+        if (isFogOfWar && !this.fogOfWar[i][j]) {
+            if (buildings && this.spriteInPatchCells(this.arr[i][j].building))
+                this.drawFogLandmark(ctx, this.arr[i][j].building)
+            if (units && this.fogPortalPreview(this.arr[i][j]))
+                this.arr[i][j].building.drawNextProduction(ctx)
+            return
+        }
+        const cell = this.arr[i][j]
+        if (!this.observedBuilding(cell)) {
+            if (buildings && this.spriteInPatchCells(cell.building)) cell.building.draw(ctx)
+            if (units && cell.building.hasBar && !this.lod && !this.healBarHidden(cell.building)) bars.push(cell.building)
+            if (units && !this.lod) this.drawProductionSilhouette(ctx, cell.building)
+        }
+        const unit = units && this.getStillUnit(cell)
+        // A level-of-detail frame (TASK-1375): the unit's cached body, no bars.
+        if (unit && this.lod) this.drawEntityBody(ctx, unit)
+        else if (unit) unit.draw(ctx)
+    }
     // TASK-1758: a lit town's lamp glow (atmosphericLighting.lampOverlay's glow canvas, as the bloom draws it under the units)
     // drawn again ('screen') after the units pass, so the unit it trains, standing on the town, doesn't hide its light
     // (TASK-1757: no overlay under the units reaches 10 L* once trained). Only towns that emit light (making a unit), in sight.
     drawTownGlowOverUnits(ctx, range) {
         if (!otherSettings.atmosphericVisuals || typeof atmosphericLighting === 'undefined')
             return
-        const L = atmosphericLighting
-        for (let i = range.i0; i < range.i1; ++i) {
-            for (let j = range.j0; j < range.j1; ++j) {
-                if (isFogOfWar && !this.fogOfWar[i][j])
-                    continue
-                const cell = this.arr[i][j], b = cell.building
-                if (b.name !== 'town' || !b.notEmpty() || b.killed || !b.pos || !L.emitsLight(b) || this.observedBuilding(cell))
-                    continue
-                const image = cachedImages[this.getEntityBodyImageName(b)]
-                if (!image || !image.width)
-                    continue
-                const {glow, pad} = L.lampOverlay(image, 'town')
-                ctx.save()
-                ctx.globalCompositeOperation = 'screen'
-                ctx.drawImage(glow, b.pos.x - pad, b.pos.y - pad)
-                ctx.restore()
-            }
-        }
+        for (let i = range.i0; i < range.i1; ++i)
+            for (let j = range.j0; j < range.j1; ++j)
+                this.drawTownGlowCell(ctx, i, j)
+    }
+    // TASK-1762: drawTownGlowOverUnits' glow of cell (i, j)'s town (the caller checks atmosphericVisuals).
+    drawTownGlowCell(ctx, i, j) {
+        if (isFogOfWar && !this.fogOfWar[i][j])
+            return
+        const L = atmosphericLighting, cell = this.arr[i][j], b = cell.building
+        if (b.name !== 'town' || !b.notEmpty() || b.killed || !b.pos || !L.emitsLight(b) || this.observedBuilding(cell))
+            return
+        const image = cachedImages[this.getEntityBodyImageName(b)]
+        if (!image || !image.width)
+            return
+        const {glow, pad} = L.lampOverlay(image, 'town')
+        ctx.save()
+        ctx.globalCompositeOperation = 'screen'
+        ctx.drawImage(glow, b.pos.x - pad, b.pos.y - pad)
+        ctx.restore()
     }
     drawProductionSilhouette(ctx, building) {
         if (building.isPreparingManufacture)
@@ -6313,6 +6319,34 @@ class Grid extends SpritesGroup {
         }
         return n
     }
+    // TASK-1762: what the GPU renderer's retained sprites of cell (i, j) are drawn from (gpuRenderer.syncRetained: a cell is
+    // recorded again when these change), in out (its length returned): unitCellValues (the units pass: unit, building, hp,
+    // bars, moves, production), then the buildings pass's and the rest of the units pass's inputs: fog, observation, the
+    // building and still unit drawn (none while a tween, attack or heal draws it) with their images and places, the bar's
+    // heal hiding and the town's glow.
+    gpuCellValues(i, j, out) {
+        let n = this.unitCellValues(i, j, out)
+        const cell = this.arr[i][j], building = cell.building, fogged = isFogOfWar && !this.fogOfWar[i][j]
+        out[n++] = fogged; out[n++] = building; out[n++] = building.killed
+        out[n++] = building.pos?.x; out[n++] = building.pos?.y
+        if (fogged) {
+            out[n++] = typeof StaticNature !== 'undefined' && building instanceof StaticNature ? cachedImages[building.bodyImageName] :
+                isFogLandmark(building) ? cachedImages[this.getEntityBodyImageName(building)] : null
+            out[n++] = this.fogPortalPreview(cell)
+            return n
+        }
+        const observed = this.observedBuilding(cell)
+        out[n++] = observed
+        out[n++] = building.notEmpty() ? this.getEntityBodyImage(building) : null
+        out[n++] = !!building.hasBar && !this.healBarHidden(building)
+        out[n++] = !!(building.name === 'town' && building.notEmpty() && typeof atmosphericLighting !== 'undefined' && atmosphericLighting.emitsLight(building))
+        const unit = this.getStillUnit(cell)
+        out[n++] = unit
+        if (unit) {
+            out[n++] = this.getEntityBodyImage(unit); out[n++] = unit.pos?.x; out[n++] = unit.pos?.y
+        }
+        return n
+    }
     // The cells of range (a drawRange) compared with the values kept for them (unitCellVals): every cell that draws otherwise
     // now dirties the unit sectors it reaches (its centre's box grown by drawRange's margin and a column) and keeps its new
     // values. Kept values change only here, and a sector is built only after its range was compared (buildUnitSector), so a
@@ -11612,12 +11646,22 @@ class Grid extends SpritesGroup {
         this.visibleDraw = {frame: typeof Grid.frameNo === 'number' ? Grid.frameNo : undefined, t: {a: t.a, d: t.d, e: t.e, f: t.f},
             cw: ctx.canvas.width, ch: ctx.canvas.height, surface: 'gpu'}
         const entities = gpuRenderer.beginEntities(ctx)
-        gpuRenderer.entitySegment('buildings')
-        this.drawOther(entities, 'buildings')
-        gpuRenderer.entitySegment('bloom')
-        atmosphericLighting.bloom(entities, this)
-        gpuRenderer.entitySegment('units')
-        this.drawOther(entities, 'units')
+        // TASK-1762: the buildings, bloom and units pass kept as sprites per cell, recorded again only for the cells whose
+        // values changed (gpuCellValues) or, at rest, were recorded at another scale, phase or level of detail
+        // (gpuRenderer.syncRetained); the live parts (move tweens, observation, remote effects; then attack / heal effects,
+        // drawAttackFx) recorded each frame.
+        if (gpuRenderer.retainEntities) {
+            gpuRenderer.syncRetained(this, ctx, this.drawRange(ctx))
+            gpuRenderer.entitySegment('units')
+        }
+        else {
+            gpuRenderer.entitySegment('buildings')
+            this.drawOther(entities, 'buildings')
+            gpuRenderer.entitySegment('bloom')
+            atmosphericLighting.bloom(entities, this)
+            gpuRenderer.entitySegment('units')
+            this.drawOther(entities, 'units')
+        }
         moveTween.draw(entities)
         if (typeof onlineObservation !== 'undefined')
             onlineObservation.draw(entities)

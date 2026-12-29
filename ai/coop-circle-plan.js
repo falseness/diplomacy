@@ -11,13 +11,18 @@ const circleGeometry = typeof coopHexLayer === 'function'
     ? {coopHexLayer, coopHexCenter, coopHexMapShape, coopHexLattice}
     : require('./coop-hex-geometry.js')
 
-// Portal categories that live in the elite core, eight per human plus the per-map extra heavy portals.
+// Portal categories that live inside the common ring, eight per human plus the per-map extra heavy portals:
+// the core (chaos, siege; packed in the very centre) and the middle ring (heavy, mage, cavalry) around it.
+const COOP_CIRCLE_CORE_CATEGORIES = ['chaos', 'siege']
+const COOP_CIRCLE_MIDDLE_CATEGORIES = ['heavy', 'mage', 'cavalry']
 const COOP_CIRCLE_ELITE_CATEGORIES = ['chaos', 'heavy', 'siege', 'mage', 'cavalry']
+// Layers the common ring's outer edge moves towards the border from R/2 (less when the towns are close).
+const CIRCLE_RING_SHIFT = 2
 // Minimum hex distance from every human town to a common ring portal.
 const CIRCLE_TOWN_DISTANCE = Object.freeze({tiny: 3, normal: 4, big: 5})
 const CIRCLE_MAX_GROWTH = 8
 // Grid legend, rows are y.
-const CIRCLE_LEGEND = Object.freeze({'.': 'outside the radius', X: 'elite core', o: 'common portal ring',
+const CIRCLE_LEGEND = Object.freeze({'.': 'outside the radius', X: 'core, wall layer and middle ring', o: 'common portal ring',
     T: 'human town ring', '-': 'other playable'})
 const circlePlanCache = new Map()
 
@@ -45,16 +50,25 @@ function circleNeighbours(c, side) {
 }
 
 const circleEliteCache = new Map()
+const CIRCLE_MIDDLE_LATTICE_PER_PORTAL = 1.25
+const CIRCLE_MIDDLE_CELLS_PER_PORTAL = 4
 
 // Elite portals of one map: 8 per human plus the extra heavy portals.
 function circleElitePortals(humans, size) {
     const targets = circleScaling(humans, size).counts.portalCategories
     return COOP_CIRCLE_ELITE_CATEGORIES.reduce((sum, c) => sum + targets[c], 0)
 }
+const circlePortalsOf = (humans, size, categories) => {
+    const targets = circleScaling(humans, size).counts.portalCategories
+    return categories.reduce((sum, c) => sum + targets[c], 0)
+}
 
-// Smallest layer whose disc holds one lattice cell per elite portal and three
-// cells per elite portal (each portal keeps two approach cells). On big the disc
-// also holds one elite neutral-town 3x3 box (9 cells) per human.
+// Inner layers: the core is the smallest disc with three cells per core portal
+// (each portal keeps two approach cells; core portals may touch). The middle
+// ring starts two layers out (one wall layer between) and ends at the smallest
+// layer whose band holds CIRCLE_MIDDLE_LATTICE_PER_PORTAL lattice cells and
+// CIRCLE_MIDDLE_CELLS_PER_PORTAL cells per middle portal (they touch no other portal); on
+// big it also holds one elite neutral-town 3x3 box (9 cells) per human.
 function circleEliteMinimum(radius, humans, size) {
     const id = `${radius}:${humans}:${size}`
     if (circleEliteCache.has(id)) return circleEliteCache.get(id)
@@ -66,14 +80,24 @@ function circleEliteMinimum(radius, humans, size) {
         cells[layer]++
         if (circleGeometry.coopHexLattice(x, y)) lattice[layer]++
     }
-    const eliteTownCells = size === 'big' ? 9 * humans : 0, elitePortals = circleElitePortals(humans, size)
-    let minimum = radius
-    for (let layer = 0, total = 0, onLattice = 0; layer <= radius; layer++) {
-        total += cells[layer]; onLattice += lattice[layer]
-        if (onLattice >= elitePortals && total >= 3 * elitePortals + eliteTownCells) { minimum = layer; break }
+    const corePortals = circlePortalsOf(humans, size, COOP_CIRCLE_CORE_CATEGORIES)
+    const middlePortals = circlePortalsOf(humans, size, COOP_CIRCLE_MIDDLE_CATEGORIES)
+    const eliteTownCells = size === 'big' ? 9 * humans : 0
+    let core = radius
+    for (let layer = 0, total = 0; layer <= radius; layer++) {
+        total += cells[layer]
+        if (total >= 3 * corePortals) { core = layer; break }
     }
-    circleEliteCache.set(id, minimum)
-    return minimum
+    const middleInner = core + 2
+    let elite = radius
+    for (let layer = middleInner, total = 0, onLattice = 0; layer <= radius; layer++) {
+        total += cells[layer]; onLattice += lattice[layer]
+        if (onLattice >= Math.ceil(CIRCLE_MIDDLE_LATTICE_PER_PORTAL * middlePortals) &&
+            total >= CIRCLE_MIDDLE_CELLS_PER_PORTAL * middlePortals + eliteTownCells) { elite = layer; break }
+    }
+    const result = {core, middleInner, elite}
+    circleEliteCache.set(id, result)
+    return result
 }
 
 const circleLatticeCache = new Map()
@@ -97,20 +121,22 @@ const CIRCLE_RING_LATTICE_PER_PORTAL = 2
 // Common ring portals of one map (melee + ranged, 6 per human).
 const circleRingPortals = targets => targets.melee + targets.ranged
 
-// Layer bands. The elite core is R/6, grown only when the elite portals would
-// not fit. The common ring ends at R/2, extended outwards while it holds fewer
+// Layer bands, from the centre: the core (<= core), a wall layer, the middle
+// ring [middleInner, elite], a wall layer, the common ring [ringInner, ringOuter].
+// The common ring ends at R/2 + CIRCLE_RING_SHIFT, extended outwards while it holds fewer
 // than CIRCLE_RING_LATTICE_PER_PORTAL lattice cells per ring portal. Layer is
 // 1-Lipschitz, so ringOuter <= townRing - D keeps every ring cell at hex
 // distance >= D from the whole town ring.
 function circleRegions(radius, size, humans) {
-    const elite = Math.max(Math.floor(radius / 6), circleEliteMinimum(radius, humans, size)), townRing = radius - 2
+    const {core, middleInner, elite} = circleEliteMinimum(radius, humans, size), townRing = radius - 2
+    const ringInner = elite + 2
     const limit = townRing - CIRCLE_TOWN_DISTANCE[size], lattice = circleLayerLattice(radius)
     const targets = circleScaling(humans, size).counts.portalCategories
     const need = CIRCLE_RING_LATTICE_PER_PORTAL * circleRingPortals(targets)
-    let ringOuter = Math.floor(3 * radius / 6), have = 0
-    for (let layer = elite + 1; layer <= ringOuter; layer++) have += lattice[layer]
+    let ringOuter = Math.max(Math.floor(3 * radius / 6) + CIRCLE_RING_SHIFT, ringInner), have = 0
+    for (let layer = ringInner; layer <= ringOuter; layer++) have += lattice[layer] || 0
     while (have < need && ringOuter < limit) have += lattice[++ringOuter]
-    return {elite, ringInner: elite + 1, ringOuter: Math.min(ringOuter, limit), townRing}
+    return {core, middleInner, elite, ringInner, ringOuter: Math.min(ringOuter, limit), townRing}
 }
 
 // Capacity numbers and their requirements at one candidate radius.
@@ -118,35 +144,40 @@ function circleCapacityAt(humans, size, radius) {
     const counts = circleScaling(humans, size).counts, terrain = circleHexCounts(radius)
     const regions = circleRegions(radius, size, humans), center = circleGeometry.coopHexCenter(radius)
     const side = 2 * radius + 1
-    let eliteCells = 0, eliteLattice = 0, ringCells = 0, ringLattice = 0, townRingLattice = 0, playable = 0
+    let eliteCells = 0, coreCells = 0, middleCells = 0, middleLattice = 0, ringCells = 0, ringLattice = 0, townRingLattice = 0, playable = 0
     for (let x = 0; x < side; x++) for (let y = 0; y < side; y++) {
         const layer = circleGeometry.coopHexLayer(x, y, center)
         if (layer > radius) continue
         playable++
         const lattice = circleGeometry.coopHexLattice(x, y)
-        if (layer <= regions.elite) { eliteCells++; if (lattice) eliteLattice++ }
-        else if (layer <= regions.ringOuter) { ringCells++; if (lattice) ringLattice++ }
+        if (layer <= regions.elite) eliteCells++
+        if (layer <= regions.core) coreCells++
+        else if (layer >= regions.middleInner && layer <= regions.elite) { middleCells++; if (lattice) middleLattice++ }
+        if (layer >= regions.ringInner && layer <= regions.ringOuter) { ringCells++; if (lattice) ringLattice++ }
         if (layer === regions.townRing && lattice) townRingLattice++
     }
     const elitePortals = circleElitePortals(humans, size), ringPortals = circleRingPortals(counts.portalCategories)
+    const corePortals = circlePortalsOf(humans, size, COOP_CIRCLE_CORE_CATEGORIES), middlePortals = elitePortals - corePortals
     const outsideReserved = 9 * (humans + counts.neutralTowns) + counts.goldmines + 3 * (counts.portals - counts.portalCategories.heavy + humans)
     const reserved = eliteCells + outsideReserved
-    // Nothing is placed yet, so every elite cell is free; each elite portal keeps two approach cells.
+    // Nothing is placed yet, so every inner cell is free; each portal keeps two approach cells.
     const rows = {
-        eliteLattice: {have: eliteLattice, need: elitePortals},
-        eliteApproach: {have: eliteCells - elitePortals, need: 2 * elitePortals},
+        coreCells: {have: coreCells, need: 3 * corePortals},
+        middleLattice: {have: middleLattice, need: Math.ceil(CIRCLE_MIDDLE_LATTICE_PER_PORTAL * middlePortals)},
+        middleApproach: {have: middleCells - middlePortals, need: (CIRCLE_MIDDLE_CELLS_PER_PORTAL - 1) * middlePortals},
+        ringDepth: {have: regions.ringOuter - regions.ringInner + 1, need: 1},
         ringLattice: {have: ringLattice, need: ringPortals},
         townRingLattice: {have: townRingLattice, need: humans},
-        townRingGap: {have: regions.townRing, need: regions.elite + 2},
+        townRingGap: {have: regions.townRing, need: regions.ringOuter + 2},
         eliteDepth: {have: regions.elite, need: 1},
         outsideElite: {have: playable - eliteCells, need: outsideReserved},
         terrain: {have: playable - reserved, need: terrain.mountains + terrain.lakes + terrain.bushes}
     }
     // Per-human neutral-town 3x3 boxes: two in the common ring on normal/big (after
-    // 3 x 6h ring portal-plus-approach cells), one in the elite core on big (after the
-    // elite portal-plus-approach cells).
+    // 3 x 6h ring portal-plus-approach cells), one in the middle ring on big (after the
+    // middle portal-plus-approach cells).
     if (size !== 'tiny') rows.ringNeutral = {have: ringCells - 3 * ringPortals, need: 2 * 9 * humans}
-    if (size === 'big') rows.eliteNeutral = {have: eliteCells - 3 * elitePortals, need: 9 * humans}
+    if (size === 'big') rows.eliteNeutral = {have: middleCells - 3 * middlePortals, need: 9 * humans}
     for (const row of Object.values(rows)) row.slack = row.have - row.need
     return {radius, playable, eliteCells, regions, rows, ok: Object.values(rows).every(row => row.slack >= 0)}
 }
@@ -186,7 +217,7 @@ function planCoopCircle(humans, size = 'normal', seed = 1) {
         for (let x = 0; x < side; x++) {
             const layer = circleGeometry.coopHexLayer(x, y, center)
             line += layer > radius ? '.' : layer <= regions.elite ? 'X'
-                : layer <= regions.ringOuter ? 'o' : layer === regions.townRing ? 'T' : '-'
+                : layer >= regions.ringInner && layer <= regions.ringOuter ? 'o' : layer === regions.townRing ? 'T' : '-'
         }
         grid.push(line)
     }
@@ -431,11 +462,11 @@ const CIRCLE_RING_HEX = Object.freeze({min: 5, max: 10})
 // CIRCLE_GAP_HEX from its owner's town; 'far' uses the gap sites, preferring
 // hex distance CIRCLE_FAR_GAP_HEX and otherwise taking the valid gap site whose
 // distance lies least outside that window, the farther side first (relaxed);
-// 'ring' has the town at E < layer <=
-// ringOuter and the whole 3x3 at layer > E, preferring hex distance
+// 'ring' has the town in the common ring
+// [ringInner, ringOuter] and the whole 3x3 at layer > E, preferring hex distance
 // CIRCLE_RING_HEX and otherwise taking the nearest site at hex distance >= 5
-// (relaxed, for large maps); 'elite' has the town at layer <= E and is the
-// nearest valid site to its owner. Within every tier, sites whose 3x3 is clear of
+// (relaxed, for large maps); 'elite' has the town in the middle ring
+// [middleInner, E], its 3x3 outside the core, and is the nearest valid site to its owner. Within every tier, sites whose 3x3 is clear of
 // the wall layers are tried first (mines too, within their spread tier). Every 3x3 is inside the radius, clear of
 // reservations and other neutral 3x3s, at hex distance >= CIRCLE_NEUTRAL_SPACING
 // from every other neutral town; gap, far and ring towns are not strictly closer to
@@ -494,7 +525,7 @@ function placeCircleExpansions(plan, starts) {
     const nearestNeutral = d => d.map(di => Math.min(...neutral.map(id => di[id] < 0 ? Infinity : di[id])))
     const box = id => CIRCLE_OFFSETS3.map(o => ({x: id % side + o.x, y: Math.floor(id / side) + o.y}))
     // Candidate sites per kind: whole 3x3 in bounds, inside the radius and off reservations.
-    const ringOuter = plan.regions.ringOuter, sites = {gap: [], ring: [], elite: []}
+    const {ringInner, ringOuter, middleInner, core} = plan.regions, sites = {gap: [], ring: [], elite: []}
     for (let id = 0; id < side * side; id++) {
         if (layerOf(id) > radius) continue
         const cells = box(id)
@@ -502,8 +533,8 @@ function placeCircleExpansions(plan, starts) {
             && !reserved.has(idOf(c)))) continue
         const boxLayers = cells.map(c => layerOf(idOf(c)))
         if (boxLayers.every(l => l > ringOuter)) sites.gap.push(id)
-        if (layerOf(id) > elite && layerOf(id) <= ringOuter && boxLayers.every(l => l > elite)) sites.ring.push(id)
-        if (layerOf(id) <= elite) sites.elite.push(id)
+        if (layerOf(id) >= ringInner && layerOf(id) <= ringOuter && boxLayers.every(l => l > elite)) sites.ring.push(id)
+        if (layerOf(id) >= middleInner && layerOf(id) <= elite && boxLayers.every(l => l > core)) sites.elite.push(id)
     }
     // Sites clear of the wall layers (circleWallLayers) come first within each
     // candidate list (stable), so the walls keep their planned entrances.
@@ -661,10 +692,12 @@ const COOP_CIRCLE_RING_GROUPS = Object.freeze([...Array(3)].map(() =>
 const CIRCLE_GROUP_SPAN = 2
 const CIRCLE_GROUP_GAP = 3
 
-// Portals after placeCircleExpansions. Elite categories sit on elite lattice
-// cells (layer <= E); common categories sit in the ring E < layer <= ringOuter,
-// which keeps them at hex distance >= D from every human town. Lattice cells
-// are preferred. Elite portals touch no other portal. Ring portals form
+// Portals after placeCircleExpansions, in three regions with a wall layer between
+// each pair: core categories (chaos, siege) packed in the core (layer <= core,
+// centre cells first, touching each other allowed); middle categories (heavy,
+// mage, cavalry) in the middle ring [middleInner, E], touching no other portal;
+// common categories in the ring [ringInner, ringOuter], which keeps them at hex
+// distance >= D from every human town. Lattice cells are preferred. Ring portals form
 // COOP_CIRCLE_RING_GROUPS per human: every member within CIRCLE_GROUP_SPAN of
 // the others, at least CIRCLE_GROUP_GAP from other groups, and a group that
 // cannot be completed is retried from another first member.
@@ -674,7 +707,7 @@ const CIRCLE_GROUP_GAP = 3
 // starts from the seeded shuffled ring candidates, so a player may face more or
 // fewer nearby portals than another (the region still decides the category).
 function placeCirclePortals(plan, layout) {
-    const {side, humans, radius} = plan, {elite, ringOuter} = plan.regions
+    const {side, humans, radius} = plan, {core, middleInner, elite, ringInner, ringOuter} = plan.regions
     const targets = circleScaling(humans, plan.size).counts.portalCategories
     const shuffle = circleShuffler(plan.seed ^ 0xc2b2ae35)
     const cell = id => ({x: id % side, y: Math.floor(id / side)}), idOf = c => c.y * side + c.x
@@ -682,7 +715,7 @@ function placeCirclePortals(plan, layout) {
     const townIds = layout.players.flatMap(p => p.towns.map(idOf)), mineIds = layout.goldmines.map(idOf)
     const occupied = new Set([...townIds, ...mineIds]), reserved = new Set(layout.reserved.map(idOf))
     const around = id => circleNeighbours(cell(id), side).map(idOf).filter(n => layerOf(n) <= radius)
-    // groupOf[i]: index into portalGroups for ring portals, -1 for elite portals.
+    // groupOf[i]: index into portalGroups for ring portals, -1 for middle portals, -2 for core portals.
     const portals = [], categories = [], groupOf = [], portalGroups = [], portalSet = new Set()
     const hex = (a, b) => circleHexDistance(cell(a), cell(b))
     const free = n => !occupied.has(n) && !reserved.has(n) && !portalSet.has(n)
@@ -713,15 +746,18 @@ function placeCirclePortals(plan, layout) {
     const deal = list => [...Array.from({length: humans}, () => list.flatMap(c => Array(Math.floor(targets[c] / humans)).fill(c))).flat(),
         ...list.flatMap(c => Array(targets[c] % humans).fill(c))]
     const groups = [
-        {region: 'elite', inside: layer => layer <= elite, sequence: deal(COOP_CIRCLE_ELITE_CATEGORIES)},
-        {region: 'ring', inside: layer => layer > elite && layer <= ringOuter, sequence: deal(COOP_CIRCLE_RING_CATEGORIES)}
+        {region: 'core', inside: layer => layer <= core, sequence: deal(COOP_CIRCLE_CORE_CATEGORIES), group: -2},
+        {region: 'middle', inside: layer => layer >= middleInner && layer <= elite, sequence: deal(COOP_CIRCLE_MIDDLE_CATEGORIES), group: -1},
+        {region: 'ring', inside: layer => layer >= ringInner && layer <= ringOuter, sequence: deal(COOP_CIRCLE_RING_CATEGORIES)}
     ]
-    // Elite portals touch no portal; ring portals keep CIRCLE_GROUP_GAP from
-    // other ring groups (members of their own group are filtered by the caller).
+    // Core portals may touch each other (packed in the centre); middle portals touch no
+    // portal; ring portals keep CIRCLE_GROUP_GAP from other ring groups (members of
+    // their own group are filtered by the caller).
     const tryPlace = (id, category, group = -1) => {
         if (portalSet.has(id)) return false
         if (portals.some((p, i) => {
             const d = hex(p, id)
+            if (group === -2 && groupOf[i] === -2) return false
             return group >= 0 && groupOf[i] >= 0 ? groupOf[i] !== group && d < CIRCLE_GROUP_GAP : d < 2
         })) return false
         portals.push(id); portalSet.add(id)
@@ -762,7 +798,7 @@ function placeCirclePortals(plan, layout) {
         layout.players.slice(1).forEach((p, i) => COOP_CIRCLE_RING_GROUPS.forEach(g => {
             let firsts = candidates
             if (packed && portalGroups.length) {
-                const edge = id => Math.min(layerOf(id) - elite - 1, ringOuter - layerOf(id))
+                const edge = id => Math.min(layerOf(id) - ringInner, ringOuter - layerOf(id))
                 const key = new Map(candidates.map(id => [id, ringGap(id) * side + edge(id)]))
                 firsts = candidates.slice().sort((a, b) => key.get(a) - key.get(b))
             }
@@ -776,25 +812,22 @@ function placeCirclePortals(plan, layout) {
             ;(circleGeometry.coopHexLattice(id % side, Math.floor(id / side)) ? lattice : rest).push(id)
         }
         let candidates = [...shuffle(lattice), ...shuffle(rest)]
-        // Elite portals try cells off the core's edge layer first (stable sort keeps the shuffle),
-        // so fewer approach cells land on the inner wall layer.
-        if (group.region === 'elite') candidates = candidates.map((id, i) => [id, i])
+        // Core portals fill the centre outwards (stable sort by layer keeps the shuffle within a layer).
+        // Middle portals try cells off the ring's outer layer first, so fewer approach cells land on the wall layer.
+        if (group.region === 'core') candidates = candidates.map((id, i) => [id, i])
+            .sort((a, b) => layerOf(a[0]) - layerOf(b[0]) || a[1] - b[1]).map(e => e[0])
+        if (group.region === 'middle') candidates = candidates.map((id, i) => [id, i])
             .sort((a, b) => (layerOf(a[0]) === elite) - (layerOf(b[0]) === elite) || a[1] - b[1]).map(e => e[0])
         if (group.region === 'ring') {
             const dealt = COOP_CIRCLE_RING_GROUPS.flatMap(g => g.categories)
             if (group.sequence.join() !== Array(humans).fill(COOP_CIRCLE_RING_CATEGORIES.flatMap(c => dealt.filter(k => k === c))).flat().join())
                 throw new Error(`Circle ring groups do not match the portal categories: size=${plan.size} humans=${humans} seed=${plan.seed}`)
-            // Ring portals keep off the inner wall layer (circleWallLayers) while the ring has
-            // another layer, so the wall around the elite core keeps its planned gaps only.
-            // Small rings may not fit spread-out groups: retry them packed, then on the wall layer too.
+            // Small rings may not fit spread-out groups: retry them packed.
             const clearRing = () => {
                 while (groupOf.length && groupOf[groupOf.length - 1] >= 0) unplace()
                 portalGroups.length = 0
             }
-            const inner = circleWallLayers(plan.regions)[0]
-            const offWall = candidates.filter(id => layerOf(id) !== inner)
-            const tries = offWall.length < candidates.length ? [[offWall, false], [offWall, true], [candidates, false], [candidates, true]]
-                : [[candidates, false], [candidates, true]]
+            const tries = [[candidates, false], [candidates, true]]
             for (let t = 0; t < tries.length; t++) {
                 try { placeRing(...tries[t]); break } catch (error) {
                     clearRing()
@@ -804,7 +837,7 @@ function placeCirclePortals(plan, layout) {
             continue
         }
         for (const category of group.sequence) {
-            if (!candidates.some(id => tryPlace(id, category)))
+            if (!candidates.some(id => tryPlace(id, category, group.group)))
                 throw new Error(`Circle has no ${group.region} portal site: size=${plan.size} humans=${humans} seed=${plan.seed} category=${category}`)
         }
     }
@@ -844,13 +877,10 @@ const CIRCLE_WALL_BUDGET_SHARE = 2 / 3
 const CIRCLE_WALL_BAND = 1
 const CIRCLE_WALL_GAP = 2
 
-// Wall layers: just outside the elite core (only when the common ring has a
-// second layer for its portals) and three layers outside the common ring (fewer
-// when the town ring is close: the blob band stays clear of the town 3x3 boxes).
+// Wall layers: between the core and the middle ring, and between the middle ring
+// and the common ring (the free layer left between each pair of portal regions).
 function circleWallLayers(regions) {
-    const {elite, ringInner, ringOuter, townRing} = regions
-    const outer = Math.min(ringOuter + 3, townRing - 2 - CIRCLE_WALL_BAND)
-    return [ringOuter > ringInner ? elite + 1 : null, outer > ringOuter ? outer : null]
+    return [regions.core + 1, regions.elite + 1]
 }
 const CIRCLE_CLUSTER_FAILURES = 32
 
@@ -1155,7 +1185,7 @@ function placeCircleTerrain(plan, layout) {
 
 if (typeof module !== 'undefined' && module.exports) {
     module.exports = {planCoopCircle, placeCircleStarts, placeCircleExpansions, placeCirclePortals, placeCircleTerrain, circleRingOrder, circlePassableConnected, circleRadiusPlan, circleCapacityAt, circleRegions, clearCirclePlanCache,
-        createCircleRandom, circleNeighbours, COOP_CIRCLE_ELITE_CATEGORIES, CIRCLE_TOWN_DISTANCE, CIRCLE_LEGEND,
+        createCircleRandom, circleNeighbours, COOP_CIRCLE_ELITE_CATEGORIES, COOP_CIRCLE_CORE_CATEGORIES, COOP_CIRCLE_MIDDLE_CATEGORIES, CIRCLE_RING_SHIFT, CIRCLE_TOWN_DISTANCE, CIRCLE_LEGEND,
         CIRCLE_MAX_GROWTH, CIRCLE_ACCESS_DISPARITY, COOP_CIRCLE_RING_CATEGORIES, COOP_CIRCLE_RING_GROUPS, CIRCLE_TERRAIN_KINDS,
         circleWallLayers, CIRCLE_WALL_SPACING, CIRCLE_WALL_MIN_BLOBS, CIRCLE_WALL_FILL, CIRCLE_WALL_BUDGET_SHARE, CIRCLE_WALL_BAND, CIRCLE_WALL_GAP}
 }

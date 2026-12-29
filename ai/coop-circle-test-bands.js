@@ -10,12 +10,14 @@ const layer = (x, y, R) => {
 };
 const onLattice = (x, y) => (((x - (y - Math.floor(x / 2))) % 3) + 3) % 3 === 0;
 
-// Elite core E = max(floor(R/6), smallest layer whose disc holds one lattice cell
-// and 3 cells per elite portal (8 per human: chaos, heavy, siege, 3 mage (client 1699b63),
-// 2 cavalry (TASK-575) + 2 extra heavy per map, TASK-450-3), plus 9 per human on big for the
-// elite neutral towns); common ring ends at floor(R/2), extended outwards while layers
-// E+1..ringOuter hold fewer than 2 lattice cells per common ring portal (6 per human:
-// 3 melee, 3 ranged), never past R - 2 - D.
+// Three portal regions with one wall layer between each pair:
+// - core: smallest disc with 3 cells per core portal (chaos + siege: 2 per human);
+// - middle ring [core + 2, E]: E is the smallest layer whose band holds ceil(1.25 x) lattice
+//   cells and 4 cells per middle portal (heavy, 3 mage, 2 cavalry: 6 per human + 2 extra
+//   heavy per map), plus 9 per human on big for the elite neutral towns;
+// - common ring [E + 2, ringOuter]: ringOuter starts at max(floor(R/2) + 2, E + 2), extended
+//   outwards while the ring holds fewer than 2 lattice cells per common ring portal (6 per
+//   human: 3 melee, 3 ranged), never past R - 2 - D.
 function circleTestBands(R, humans, size) {
     const side = 2 * R + 1, discCells = [], discLattice = [];
     for (let x = 0; x < side; x++) for (let y = 0; y < side; y++) {
@@ -24,18 +26,18 @@ function circleTestBands(R, humans, size) {
         discCells[l] = (discCells[l] || 0) + 1;
         if (onLattice(x, y)) discLattice[l] = (discLattice[l] || 0) + 1;
     }
-    const elitePortals = 8 * humans + 2;
-    const cellsNeeded = 3 * elitePortals + (size === 'big' ? 9 * humans : 0);
-    let E = 0, cells = 0, lattice = 0;
-    for (; E < R; E++) {
-        cells += discCells[E] || 0; lattice += discLattice[E] || 0;
-        if (E >= Math.floor(R / 6) && cells >= cellsNeeded && lattice >= elitePortals) break;
-    }
-    const limit = R - 2 - TOWN_DISTANCE[size], ringLattice = l => discLattice.slice(E + 1, l + 1).reduce((a, b) => a + (b || 0), 0);
-    let ringOuter = Math.floor(R / 2);
-    while (ringOuter < limit && ringLattice(ringOuter) < 2 * 6 * humans) ringOuter++;
+    const sum = (list, from, to) => list.slice(from, to + 1).reduce((a, b) => a + (b || 0), 0);
+    let core = 0;
+    while (core < R && sum(discCells, 0, core) < 3 * 2 * humans) core++;
+    const middleInner = core + 2, middlePortals = 6 * humans + 2;
+    const cellsNeeded = 4 * middlePortals + (size === 'big' ? 9 * humans : 0);
+    let E = middleInner;
+    while (E < R && (sum(discCells, middleInner, E) < cellsNeeded || sum(discLattice, middleInner, E) < Math.ceil(1.25 * middlePortals))) E++;
+    const ringInner = E + 2, limit = R - 2 - TOWN_DISTANCE[size];
+    let ringOuter = Math.max(Math.floor(R / 2) + 2, ringInner);
+    while (ringOuter < limit && sum(discLattice, ringInner, ringOuter) < 2 * 6 * humans) ringOuter++;
     ringOuter = Math.min(ringOuter, limit);
-    return {E, ringOuter};
+    return {core, middleInner, E, ringInner, ringOuter};
 }
 
 module.exports = {circleTestBands};

@@ -135,6 +135,8 @@
     // recorded frame's entity ops (sprites of drawImage calls, rasters of other drawing); relaid: entity sprites given a new
     // texture, blend, alpha or transform; drawCalls: WebGL draw calls (drawElements / drawArrays and instanced); textures:
     // distinct base textures Pixi bound (renderer.texture.bind); groundRebuilds, lightComposites, lightClips.
+    // TASK-1762: cellsRecorded: retained cells recorded again (gpuRenderer.syncRetained), cellsChanged: of them for a change of
+    // what they draw from, cellsStale: for a camera at rest other than their record's.
     const glCounts = {draws: 0, textures: new Set()}
     let glHooked = null, gpuLast = null
     // The GPU renderer's WebGL context and texture system counted while sampling (once per Pixi renderer; diagnostic only).
@@ -165,7 +167,8 @@
         return {frames: g.frames, syncGroundMs: F.syncGroundMs || 0, syncEntitiesMs: F.syncEntitiesMs || 0, renderMs: F.renderMs || 0,
             relaid: F.relaid || 0, rasterUploads: F.rasterUploads || 0, groundUploads: G.uploads || 0, entityUploads: E.uploads || 0,
             entityReuploads: E.reuploads || 0, sunUploads: L.sunUploads || 0, lampTextures: L.lampTextures || 0, entityFrames: E.frames || 0,
-            groundRebuilds: G.rebuilds || 0, lightComposites: L.composites || 0, lightClips: L.clips || 0}
+            groundRebuilds: G.rebuilds || 0, lightComposites: L.composites || 0, lightClips: L.clips || 0,
+            cellsRecorded: F.retainedCells || 0, cellsChanged: (g.retainWork || {}).changed || 0, cellsStale: (g.retainWork || {}).stale || 0}
     }
     const gpuDelta = () => {
         if (typeof gpuRenderer === 'undefined')
@@ -184,7 +187,8 @@
         return {frames: d.frames, syncGroundMs: ms(d.syncGroundMs), syncEntitiesMs: ms(d.syncEntitiesMs), renderMs: ms(d.renderMs),
             frameMs: ms(d.syncGroundMs + d.syncEntitiesMs + d.renderMs), uploads: Object.values(uploadsBy).reduce((a, b) => a + b, 0), uploadsBy,
             entityOps: recorded ? E.ops || 0 : 0, images: recorded ? E.images || 0 : 0, rasters: recorded ? E.rasters || 0 : 0, relaid: d.relaid,
-            drawCalls: draws, textures, groundRebuilds: d.groundRebuilds, lightComposites: d.lightComposites, lightClips: d.lightClips}
+            drawCalls: draws, textures, groundRebuilds: d.groundRebuilds, lightComposites: d.lightComposites, lightClips: d.lightClips,
+            cellsRecorded: d.cellsRecorded, cellsChanged: d.cellsChanged, cellsStale: d.cellsStale}
     }
     // TASK-1760: the capture's renderer: 'WebGL' when the GPU renderer draws the frames (the setting on, Pixi there, its context
     // not lost or failed), else 'Canvas2D'; rendererInfo: the WebGL renderer strings (gpuRenderer.rendererInfo) or the 2D context's.

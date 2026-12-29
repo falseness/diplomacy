@@ -1210,7 +1210,8 @@ const gpuRenderer = {
         const x1 = Math.min(W, Math.ceil(b.x1)), y1 = Math.min(H, Math.ceil(b.y1))
         if (x1 <= x0 || y1 <= y0) return
         const w = x1 - x0, h = y1 - y0
-        const slot = this.rasterSlot(rec.rasterIndex++, w, h)
+        // TASK-1762: a retained cell's raster is its own (kept while the cell's sprites are: retainedRaster).
+        const slot = rec.own ? this.retainedRaster(w, h) : this.rasterSlot(rec.rasterIndex++, w, h)
         slot.g.clearRect(0, 0, w, h)
         slot.g.drawImage(rec.scratch, x0, y0, w, h, 0, 0, w, h)
         slot.dirty = true
@@ -1288,9 +1289,18 @@ const gpuRenderer = {
             .addIndex(new Uint16Array([0, 1, 2, 0, 2, 3]))
         L.quad = new PIXI.Mesh(geometry, PIXI.Shader.from(this.BUILDING_VERTEX, this.BUILDING_FRAGMENT, {uBase: L.texture,
             uSize: [WIDTH, HEIGHT], uCam: [1, 1, 0, 0], uLightMap: PIXI.Texture.WHITE, uLightGain: PIXI.Texture.EMPTY, uLightRect: [0, 0, 1, 1], uLightOn: 0}))
+        // TASK-1762: each layer's root: the retained cells' world-space containers (the camera their transform: syncRetained)
+        // under the frame's recorded sprites (device space: the old path's, and the live parts' over the units).
+        const R = this.retainedLayers()
+        L.buildingsRoot = new PIXI.Container()
+        L.buildingsRoot.addChild(R.buildings, L.buildings)
+        L.bloomRoot = new PIXI.Container()
+        L.bloomRoot.addChild(R.bloom, L.bloom)
+        L.unitsRoot = new PIXI.Container()
+        L.unitsRoot.addChild(R.units, L.units)
         const at = this.app.stage.children.indexOf(this.world) + 1
-        this.app.stage.addChildAt(L.units, at)
-        this.app.stage.addChildAt(L.bloom, at)
+        this.app.stage.addChildAt(L.unitsRoot, at)
+        this.app.stage.addChildAt(L.bloomRoot, at)
         this.app.stage.addChildAt(L.quad, at)
         return L
     },
@@ -1337,7 +1347,7 @@ const gpuRenderer = {
         const recorded = !!(rec && rec.open)
         if (!recorded) {
             // A held frame (drawAll drew nothing: the last picture stays) keeps its sprites; a Canvas 2D frame has none.
-            if (this.entityLayer && !this.groundOn()) for (const k of ['quad', 'bloom', 'units']) this.entityLayer[k].visible = false
+            if (this.entityLayer && !this.groundOn()) for (const k of ['quad', 'bloomRoot', 'unitsRoot']) this.entityLayer[k].visible = false
             return
         }
         this.flushVector(rec)
@@ -1358,19 +1368,27 @@ const gpuRenderer = {
             W[name === 'buildings' ? 'buildingOps' : name === 'bloom' ? 'bloomOps' : 'unitOps'] = list.length
             ops += list.length
         }
-        W.ops = ops
         W.images = 0
         W.rasters = 0
         for (const name of this.ENTITY_SEGMENTS) for (const op of rec.segments[name]) op.raster ? ++W.rasters : ++W.images
-        L.bloom.visible = true
-        L.units.visible = true
+        // TASK-1762: plus the retained cells' ops recorded this frame (syncRetained), their sprites laid out then.
+        const T = this.retained && this.retained.frame
+        if (T) {
+            ops += T.ops
+            W.images += T.images
+            W.rasters += T.rasters
+        }
+        W.ops = ops
+        this.retainedFrameSync()
+        L.bloomRoot.visible = true
+        L.unitsRoot.visible = true
         // The buildings into their render texture, drawn lit by the quad.
         const r = this.app.renderer, w = r.width, h = r.height
         if (L.texture.width !== w || L.texture.height !== h) L.texture.resize(w, h)
-        const has = rec.segments.buildings.length > 0
+        const has = rec.segments.buildings.length > 0 || this.retainedBuildings()
         L.quad.visible = has
         if (has) {
-            r.render(L.buildings, {renderTexture: L.texture, clear: true})
+            r.render(L.buildingsRoot, {renderTexture: L.texture, clear: true})
             const u = L.quad.shader.uniforms, clip = light && light.clipped
             u.uSize = [w, h]
             u.uCam = [canvas.scale, canvas.scale, -canvas.offset.x * canvas.scale, -canvas.offset.y * canvas.scale]
@@ -1384,7 +1402,7 @@ const gpuRenderer = {
         // Old textures (no draw for ENTITY_TEXTURE_AGE frames) dropped.
         if (this.entityFrame % 60 === 0)
             for (const [source, e] of this.entityBases)
-                if (this.entityFrame - e.used > this.ENTITY_TEXTURE_AGE) this.dropEntityBase(source, e)
+                if (this.entityFrame - e.used > this.ENTITY_TEXTURE_AGE && !(e.refs > 0)) this.dropEntityBase(source, e)
     },
     // container's sprites made to draw ops in order (kept from frame to frame, the extra ones hidden).
     layoutSprites(container, ops) {
@@ -1435,6 +1453,338 @@ const gpuRenderer = {
             sprite.__op = op
         }
         for (; k < children.length; ++k) children[k].visible = false
+    },
+    // TASK-1762 (GPU renderer: RETAINED ENTITIES). The buildings, bloom and units pass stay as Pixi sprites from frame to frame:
+    // each cell's part of the passes (Grid.drawOtherCell for the buildings and units, its bar's building's drawBars, its town's
+    // glow: Grid.drawTownGlowCell) is recorded on its own into the recorder (recordCell) and kept as sprites in world space, in
+    // per-cell containers ordered as the passes visit the cells (board order), under world-space layer containers whose
+    // transform is the camera's (retainedFrameSync): a camera move changes that transform alone, no op is recorded and no
+    // sprite laid out. The bloom (all the lit lamps of the board, none culled) is one record, made again when its lamps change.
+    // A cell is recorded again when what it draws from changes (Grid.gpuCellValues: unitCellValues and the buildings pass's
+    // inputs, compared each frame for the cells of the frame's drawRange, as unitSectorCheck compares them), and, while the
+    // camera rests, when its record depends on the camera and was made at another one: its rasters (vector drawing copied
+    // out of the scratch canvas) and its device-sized images (SpriteCache's bars and texts) are made at the camera's scale and
+    // sub-pixel phase, and its units pass draws otherwise at a level of detail (Grid.lod); between, during a move, it shows the
+    // old record scaled. The whole board is recorded once (the first frame, a new board or a change of the settings it is
+    // drawn with: retainedKey), so a pan never records the cells it brings into view. Each frame the cells outside the
+    // drawRange are hidden (as the pass skips them) and the production texts a recorded cell's units pass set are set
+    // again (setInfoText: drawCellText draws and clears them every frame). The live parts (move tweens, observation and
+    // remote effects, attack and heal effects) are recorded every frame as before, over the retained units.
+    // Off (retainEntities false): every frame records the passes as before (TASK-1752).
+    retainEntities: true,
+    retained: null,
+    retainWork: {frames: 0, records: 0, cells: 0, changed: 0, stale: 0, full: 0, bloom: 0, sprites: 0, rasters: 0, released: 0},
+    // The retained layers' world-space containers (made once): buildings (rendered with the frame's into the buildings' texture),
+    // bloom, and units (the units pass's cells, then the bars', then the town glows').
+    retainedLayers() {
+        if (this.retainedRoots) return this.retainedRoots
+        const R = {buildings: new PIXI.Container(), bloom: new PIXI.Container(), units: new PIXI.Container(),
+            cells: {buildings: new PIXI.Container(), units: new PIXI.Container(), bars: new PIXI.Container(), glow: new PIXI.Container()}}
+        R.buildings.addChild(R.cells.buildings)
+        R.units.addChild(R.cells.units, R.cells.bars, R.cells.glow)
+        return this.retainedRoots = R
+    },
+    // The settings and board the records are drawn with: another key records the whole board again.
+    retainedKey(board) {
+        const o = typeof otherSettings !== 'undefined' ? otherSettings : {}
+        return [board.arr.length, board.arr[0].length, basis.r, typeof assets !== 'undefined' ? assets.size : 0, !!o.alwaysDisplayHPBar,
+            !!o.alwaysDisplayMovesBar, !!o.atmosphericVisuals, typeof gameSettings !== 'undefined' && gameSettings.drawFogLandmarks === true,
+            typeof isFogOfWar !== 'undefined' && !!isFogOfWar].join('|')
+    },
+    RETAIN_SEGMENTS: ['buildings', 'units', 'bars', 'glow'],
+    // Called by Grid.drawGpuBoard after beginEntities: the cells of range compared (all of them the first time) and recorded
+    // again where needed, the bloom's lamps compared; the frame's counts in retained.frame.
+    syncRetained(board, main, range) {
+        const rec = this.recorder, t = main.getTransform()
+        const RW = this.retainWork, roots = this.retainedLayers()
+        let S = this.retained
+        const key = this.retainedKey(board)
+        if (!S || S.board !== board || S.key !== key) {
+            if (S) this.dropRetained()
+            S = this.retained = {board, key, cells: new Map(), bloom: null, info: new Set(), last: null, range: null, scratch: [], frame: null}
+        }
+        ++RW.frames
+        const cam = {a: t.a, b: t.b, c: t.c, d: t.d, e: t.e, f: t.f, lod: !!board.lod}
+        const last = S.last
+        const resting = !!last && last.a === cam.a && last.b === cam.b && last.c === cam.c && last.d === cam.d && last.e === cam.e && last.f === cam.f
+        S.last = cam
+        const F = S.frame = {ops: 0, images: 0, rasters: 0, cells: 0, changed: 0, stale: 0, relaid: 0, bloom: false, full: false, resting}
+        const arr = board.arr, h = arr[0].length, out = S.scratch
+        const full = !S.full
+        const i0 = full ? 0 : range.i0, i1 = full ? arr.length : range.i1, j0 = full ? 0 : range.j0, j1 = full ? h : range.j1
+        for (let i = i0; i < i1; ++i)
+            for (let j = j0; j < j1; ++j) {
+                const n = board.gpuCellValues(i, j, out), index = i * h + j
+                let c = S.cells.get(index)
+                let same = !!c && c.values.length === n
+                for (let k = 0; k < n && same; ++k) same = Object.is(c.values[k], out[k])
+                if (same) {
+                    if (!resting || !this.retainedStale(c, cam)) continue
+                    ++F.stale
+                }
+                else if (c) ++F.changed
+                if (!c) S.cells.set(index, c = {index, i, j, values: null, segs: null, info: null, cam: null, dep: false, lodDep: false})
+                c.values = out.slice(0, n)
+                this.recordCell(board, c, cam, rec)
+            }
+        if (full) {
+            S.full = true
+            F.full = true
+            ++RW.full
+        }
+        // The bloom: its lamps' places, names, buildings and images.
+        if (typeof atmosphericLighting !== 'undefined' && otherSettings.atmosphericVisuals) {
+            const L = atmosphericLighting, sources = L.collect(board, false, false).sources, parts = []
+            for (const src of sources) {
+                const b = L.lampBuilding(board, src)
+                parts.push(src.x, src.y, src.name, src.pos && src.pos.x, src.pos && src.pos.y, b, b && cachedImages[board.getEntityBodyImageName(b)], b && b.pos)
+            }
+            const B = S.bloom
+            let same = !!B && B.values.length === parts.length
+            for (let k = 0; k < parts.length && same; ++k) same = Object.is(B.values[k], parts[k])
+            if (!same) this.recordBloom(board, parts, cam, rec)
+        }
+        else if (S.bloom) this.dropRecord(S.bloom), S.bloom = null
+        // Visible: the cells of range, as the passes draw them.
+        if (!S.range || F.ops || range.i0 !== S.range.i0 || range.i1 !== S.range.i1 || range.j0 !== S.range.j0 || range.j1 !== S.range.j1) {
+            S.range = {i0: range.i0, i1: range.i1, j0: range.j0, j1: range.j1}
+            for (const seg of this.RETAIN_SEGMENTS)
+                for (const box of roots.cells[seg].children) {
+                    const c = box.__cell
+                    box.visible = c.i >= range.i0 && c.i < range.i1 && c.j >= range.j0 && c.j < range.j1
+                }
+        }
+        // The production texts the recorded cells of range set, set again (drawCellText draws and clears them).
+        for (const index of S.info) {
+            const c = S.cells.get(index)
+            if (c && c.info && c.i >= range.i0 && c.i < range.i1 && c.j >= range.j0 && c.j < range.j1) {
+                c.info.text = c.infoValue
+                board.setInfoText({x: c.i, y: c.j}, c.info)
+            }
+        }
+        // (the selected portal's panel refreshed as its preview's draw would refresh it: drawNextProduction, refreshCulledPortal)
+        this.refreshSelectedPortal(board, range)
+        RW.records += F.cells
+        RW.changed += F.changed
+        RW.stale += F.stale
+    },
+    // Whether c's record (all its cells' parts) was made at a camera other than cam where that matters.
+    retainedStale(c, cam) {
+        const r = c.cam
+        if (!r) return true
+        if (c.lodDep && r.lod !== cam.lod) return true
+        if (!c.dep) return false
+        if (r.a !== cam.a || r.d !== cam.d || r.b !== cam.b || r.c !== cam.c) return true
+        const de = r.e - cam.e, df = r.f - cam.f
+        return Math.abs(de - Math.round(de)) > 1e-7 || Math.abs(df - Math.round(df)) > 1e-7
+    },
+    refreshSelectedPortal(board, range) {
+        const portal = typeof gameEvent !== 'undefined' ? gameEvent.selected : null
+        if (!portal || !portal.isDemonPortal || portal.killed || !portal.nextProduction) return
+        const {x, y} = portal.coord
+        if (!(x >= range.i0 && x < range.i1 && y >= range.j0 && y < range.j1)) return board.refreshCulledPortal(range)
+        const cell = board.arr[x] && board.arr[x][y]
+        if (!cell || cell.building !== portal) return
+        const fogged = isFogOfWar && !board.fogOfWar[x][y]
+        if (fogged ? board.fogPortalPreview(cell) : !board.observedBuilding(cell) && !board.lod) entityInterface.refreshPortal(portal)
+    },
+    // Cell c's parts recorded at camera cam (its sprites made again): each drawn with the camera's scale and sub-pixel phase but
+    // moved by whole device pixels to the middle of the scratch canvas (a cell anywhere on the board is drawn there whole),
+    // the ops then put back and into world space.
+    recordCell(board, c, cam, rec) {
+        const F = this.retained.frame, roots = this.retainedLayers()
+        this.dropRecord(c)
+        const g = rec.context, real = rec.real, W = rec.scratch.width, H = rec.scratch.height
+        const x = c.i * basis.offset.x, y = (2 * c.j + (c.i & 1)) * basis.offset.y
+        const axis = cam.b === 0 && cam.c === 0
+        const dx = axis ? Math.round(W / 2 - (cam.a * x + cam.e)) : 0, dy = axis ? Math.round(H / 2 - (cam.d * y + cam.f)) : 0
+        const cell = board.arr[c.i][c.j]
+        this.flushVector(rec)
+        const saved = rec.ops
+        real.save()
+        real.setTransform(cam.a, cam.b, cam.c, cam.d, cam.e + dx, cam.f + dy)
+        rec.own = true
+        const segs = {buildings: [], units: [], bars: [], glow: []}
+        const infoCells = board.infoTextCells, h = board.arr[0].length
+        infoCells.delete(c.index)
+        try {
+            rec.ops = segs.buildings
+            board.drawOtherCell(g, c.i, c.j, true, false, null)
+            this.flushVector(rec)
+            rec.ops = segs.units
+            const bars = []
+            board.drawOtherCell(g, c.i, c.j, false, true, bars)
+            this.flushVector(rec)
+            rec.ops = segs.bars
+            for (const b of bars) b.drawBars(g)
+            this.flushVector(rec)
+            rec.ops = segs.glow
+            if (otherSettings.atmosphericVisuals && typeof atmosphericLighting !== 'undefined') board.drawTownGlowCell(g, c.i, c.j)
+            this.flushVector(rec)
+        } finally {
+            rec.own = false
+            real.restore()
+            rec.ops = saved
+        }
+        c.info = infoCells.has(c.index) ? cell.infoText : null
+        c.infoValue = c.info ? c.info.text : undefined
+        if (c.info) this.retained.info.add(c.index)
+        else this.retained.info.delete(c.index)
+        c.cam = cam
+        c.lodDep = board.isOverlayCell(cell) || board.fogPortalPreview(cell)
+        c.dep = false
+        c.segs = {}
+        const visible = !this.retained.range || c.i >= this.retained.range.i0 && c.i < this.retained.range.i1 &&
+            c.j >= this.retained.range.j0 && c.j < this.retained.range.j1
+        for (const seg of this.RETAIN_SEGMENTS) {
+            const ops = segs[seg]
+            if (!ops.length) continue
+            const box = this.retainedSprites(ops, cam, dx, dy, c)
+            box.__cell = c
+            box.visible = visible
+            this.insertCellBox(roots.cells[seg], box)
+            c.segs[seg] = box
+        }
+        ++F.cells
+    },
+    // The bloom recorded (atmosphericLighting.bloom with every lamp of the board: no reach culling) at cam.
+    recordBloom(board, values, cam, rec) {
+        const S = this.retained, roots = this.retainedLayers()
+        if (S.bloom) this.dropRecord(S.bloom)
+        const B = S.bloom = {values, segs: {}, dep: false, cam, bloom: true}
+        this.flushVector(rec)
+        const saved = rec.ops, ops = []
+        rec.own = true
+        rec.ops = ops
+        try {
+            atmosphericLighting.bloom(rec.context, board, {reach: 1e9})
+            this.flushVector(rec)
+        } finally {
+            rec.own = false
+            rec.ops = saved
+        }
+        if (ops.length) {
+            const box = this.retainedSprites(ops, cam, 0, 0, B)
+            roots.bloom.addChild(box)
+            B.segs.bloom = box
+        }
+        S.frame.bloom = true
+        ++this.retainWork.bloom
+    },
+    // A container of ops' sprites in world space (ops drawn at camera cam moved by dx, dy device pixels); owner.dep set when
+    // one depends on the camera (a raster, or an image drawn at its own pixels' size on the device).
+    retainedSprites(ops, cam, dx, dy, owner) {
+        const box = new PIXI.Container(), F = this.retained.frame, RW = this.retainWork
+        const ia = 1 / cam.a, id = 1 / cam.d, m = this.layoutMatrix || (this.layoutMatrix = new PIXI.Matrix())
+        for (const op of ops) {
+            const sprite = new PIXI.Sprite()
+            if (op.raster) {
+                op.raster.texture.frame = new PIXI.Rectangle(0, 0, op.w, op.h)
+                op.raster.base.update()
+                op.raster.dirty = false
+                ++this.frameWork.rasterUploads
+                sprite.texture = op.raster.texture
+                m.set(ia, 0, 0, id, (op.x - dx - cam.e) * ia, (op.y - dy - cam.f) * id)
+                owner.dep = true
+                ++F.rasters
+                ++RW.rasters
+                sprite.__raster = op.raster
+            }
+            else {
+                const texture = this.entityTexture(op), e = this.entityBases.get(op.source)
+                if (e) e.refs = (e.refs || 0) + 1
+                sprite.__base = op.source
+                sprite.texture = texture
+                sprite.blendMode = PIXI.BLEND_MODES[op.blend]
+                sprite.alpha = op.alpha
+                const k = op.m
+                m.set(k[0] * ia, k[1] * id, k[2] * ia, k[3] * id, (k[4] - dx - cam.e) * ia, (k[5] - dy - cam.f) * id)
+                if (k[1] === 0 && k[2] === 0 && Math.abs(k[0] * op.sw - op.sw) < 1e-6 && Math.abs(k[3] * op.sh - op.sh) < 1e-6) owner.dep = true
+                ++F.images
+            }
+            sprite.transform.setFromMatrix(m)
+            box.addChild(sprite)
+            ++F.ops
+            ++F.relaid
+            ++RW.sprites
+        }
+        return box
+    },
+    // box put among the cell containers of parent in board order (cell index).
+    insertCellBox(parent, box) {
+        const list = parent.children, index = box.__cell.index
+        let lo = 0, hi = list.length
+        while (lo < hi) {
+            const mid = (lo + hi) >> 1
+            if (list[mid].__cell.index < index) lo = mid + 1
+            else hi = mid
+        }
+        parent.addChildAt(box, lo)
+    },
+    // A retained raster: a canvas of its own (LINEAR: drawn 1:1 at rest, scaled smoothly while the camera moves before the cell
+    // is recorded again), destroyed with its sprite.
+    retainedRaster(w, h) {
+        const canvas = document.createElement('canvas')
+        canvas.width = w
+        canvas.height = h
+        const base = new PIXI.BaseTexture(canvas, {mipmap: PIXI.MIPMAP_MODES.OFF, scaleMode: PIXI.SCALE_MODES.LINEAR})
+        return {canvas, g: canvas.getContext('2d'), base, texture: new PIXI.Texture(base), dirty: false, own: true}
+    },
+    // A record's sprites destroyed: its rasters' textures released, its images' sources' references dropped.
+    dropRecord(c) {
+        if (!c.segs) return
+        for (const box of Object.values(c.segs)) {
+            for (const sprite of box.children) {
+                if (sprite.__raster) {
+                    sprite.__raster.texture.destroy(false)
+                    sprite.__raster.base.destroy()
+                    ++this.retainWork.released
+                }
+                else if (sprite.__base) {
+                    const e = this.entityBases.get(sprite.__base)
+                    if (e) e.refs = Math.max(0, (e.refs || 0) - 1)
+                }
+            }
+            if (box.parent) box.parent.removeChild(box)
+            box.destroy({children: true})
+        }
+        c.segs = null
+    },
+    dropRetained() {
+        const S = this.retained
+        if (!S) return
+        for (const c of S.cells.values()) this.dropRecord(c)
+        if (S.bloom) this.dropRecord(S.bloom)
+        this.retained = null
+    },
+    // Whether the retained buildings draw anything this frame.
+    retainedBuildings() {
+        const roots = this.retainedRoots
+        return !!(roots && this.retained && this.retainEntities && roots.cells.buildings.children.some(b => b.visible))
+    },
+    // syncEntities, each recorded frame: the retained layers follow the camera (shown only while retainEntities), the images
+    // their sprites draw re-uploaded when their sources were drawn again (contentVersion), the frame's laid sprites counted.
+    retainedFrameSync() {
+        const roots = this.retainedRoots, S = this.retained
+        if (!roots) return
+        // (the main context's transform the frame recorded with: the ops were put into world space by it)
+        const on = !!(this.retainEntities && S && S.frame), t = S && S.last
+        for (const k of ['buildings', 'bloom', 'units']) {
+            const box = roots[k]
+            box.visible = on
+            if (!on) continue
+            box.transform.setFromMatrix(new PIXI.Matrix(t.a, t.b, t.c, t.d, t.e, t.f))
+        }
+        if (!on) return
+        for (const [source, e] of this.entityBases)
+            if (e.refs > 0 && e.version !== source.contentVersion) {
+                e.base.update()
+                e.version = source.contentVersion
+                ++this.entityWork.reuploads
+            }
+        this.frameWork.relaid += S.frame.relaid
+        this.frameWork.retainedCells = (this.frameWork.retainedCells || 0) + S.frame.cells
+        S.frame = null
     },
     // TASK-1752: the light's map and gain clipped to the stone cells (the neutral cells drawn: aLit), as the Canvas 2D light map
     // is built clipped to them: the stone hexagons (antialiased across their edges with no stone cell beyond) drawn over a white

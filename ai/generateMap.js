@@ -202,8 +202,9 @@ function buildCoopCircleCandidate(playerCount, size, seed, attempt) {
 // in-bounds cells: three melee/ranged/mage, two cavalry and one each siege/heavy/chaos,
 // plus two heavy portals per map (COOP_EXTRA_HEAVY_PORTALS).
 // Generated maps are also held to the Circle regions: a hexagonal shape with
-// the documented center/offset, elite categories (COOP_CIRCLE_ELITE_CATEGORIES)
-// in the core layer <= E and common categories in the ring (E, ringOuter].
+// the documented center/offset, core categories (COOP_CIRCLE_CORE_CATEGORIES) at
+// layer <= core, middle categories (COOP_CIRCLE_MIDDLE_CATEGORIES) in
+// [middleInner, E] and common categories in the ring [ringInner, ringOuter].
 // Declared test fixtures (testFixture.generated === false) keep only the
 // count and cell checks. Hand-made tutorial maps (coop.tutorial) keep only the
 // cell checks and tutorial categories (COOP_TUTORIAL_PORTAL_TYPES).
@@ -244,13 +245,15 @@ function validateCoopTypedPortals(map) {
         cells.add(p.x + ',' + p.y)
         observed[p.category]++
         if (fixture) continue
-        const layer = coopHexLayer(p.x, p.y, shape.center), {elite, ringOuter} = circleRegions(R, generation.size, coop.initialHumanCount)
+        const layer = coopHexLayer(p.x, p.y, shape.center)
+        const {core, middleInner, elite, ringInner, ringOuter} = circleRegions(R, generation.size, coop.initialHumanCount)
         const region = layer > R ? 'outside the radius'
-            : COOP_CIRCLE_ELITE_CATEGORIES.includes(p.category) ? (layer <= elite ? '' : 'outside the elite core')
-            : layer <= elite || layer > ringOuter ? 'outside the common ring' : ''
+            : COOP_CIRCLE_CORE_CATEGORIES.includes(p.category) ? (layer <= core ? '' : 'outside the core')
+            : COOP_CIRCLE_MIDDLE_CATEGORIES.includes(p.category) ? (layer >= middleInner && layer <= elite ? '' : 'outside the middle ring')
+            : layer < ringInner || layer > ringOuter ? 'outside the common ring' : ''
         if (region)
             throw new Error(`Co-op ${p.category} portal at ${p.x},${p.y} (layer ${layer}) is ${region}: ` +
-                `R=${R} elite<=${elite} ring=(${elite},${ringOuter}]`)
+                `R=${R} core<=${core} middle=[${middleInner},${elite}] ring=[${ringInner},${ringOuter}]`)
     }
     if (portals.length !== counts.portals ||
         COOP_PORTAL_CATEGORY_ORDER.some(category => observed[category] !== counts.portalCategories[category]))
