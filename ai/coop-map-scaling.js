@@ -59,8 +59,9 @@ function baselineRadius(initialHumanCount, size) {
 // Terrain targets come from the playable hex cells, not from side squared.
 function hexCounts(radius) {
     const playable = 3 * radius * radius + 3 * radius + 1
-    return {playable, mountains: Math.round(playable * 0.08),
-        lakes: Math.round(playable * 0.06), bushes: Math.round(playable * 0.10)}
+    // Mountains and lakes were 8 % / 6 %; halved so the board reads as open rooms between terrain blobs.
+    return {playable, mountains: Math.round(playable * 0.04),
+        lakes: Math.round(playable * 0.03), bushes: Math.round(playable * 0.10)}
 }
 
 function getCoopMapScaling(initialHumanCount, size = 'normal') {
@@ -80,8 +81,8 @@ function getCoopMapScaling(initialHumanCount, size = 'normal') {
         baselineRadius: baselineRadius(initialHumanCount, size),
         counts: {humanTowns: initialHumanCount, neutralTowns: objects,
             goldmines: initialHumanCount * preset.minesPerHuman, portals: Object.values(portalCategories).reduce((a, b) => a + b, 0),
-            portalCategories, mountains: Math.round(area * 0.08),
-            lakes: Math.round(area * 0.06), bushes: Math.round(area * 0.10)},
+            portalCategories, mountains: Math.round(area * 0.04),
+            lakes: Math.round(area * 0.03), bushes: Math.round(area * 0.10)},
         startingAssets: {gold: 100, towns: 1, units: 1}}
 }
 

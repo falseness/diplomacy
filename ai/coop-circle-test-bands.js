@@ -15,7 +15,7 @@ const onLattice = (x, y) => (((x - (y - Math.floor(x / 2))) % 3) + 3) % 3 === 0;
 // 2 cavalry (TASK-575) + 2 extra heavy per map, TASK-450-3), plus 9 per human on big for the
 // elite neutral towns); common ring ends at floor(R/2), extended outwards while layers
 // E+1..ringOuter hold fewer than 2 lattice cells per common ring portal (6 per human:
-// 3 melee, 3 ranged), never past R - 3 - D.
+// 3 melee, 3 ranged), never past R - 2 - D.
 function circleTestBands(R, humans, size) {
     const side = 2 * R + 1, discCells = [], discLattice = [];
     for (let x = 0; x < side; x++) for (let y = 0; y < side; y++) {
@@ -31,7 +31,7 @@ function circleTestBands(R, humans, size) {
         cells += discCells[E] || 0; lattice += discLattice[E] || 0;
         if (E >= Math.floor(R / 6) && cells >= cellsNeeded && lattice >= elitePortals) break;
     }
-    const limit = R - 3 - TOWN_DISTANCE[size], ringLattice = l => discLattice.slice(E + 1, l + 1).reduce((a, b) => a + (b || 0), 0);
+    const limit = R - 2 - TOWN_DISTANCE[size], ringLattice = l => discLattice.slice(E + 1, l + 1).reduce((a, b) => a + (b || 0), 0);
     let ringOuter = Math.floor(R / 2);
     while (ringOuter < limit && ringLattice(ringOuter) < 2 * 6 * humans) ringOuter++;
     ringOuter = Math.min(ringOuter, limit);

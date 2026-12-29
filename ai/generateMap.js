@@ -111,7 +111,7 @@ function enforceCoopStartBalance(map, force = false) {
     const layer = c => coopHexLayer(c.x, c.y, shape.center)
     const objects = [...towns, ...map.goldmines, ...(map.portals || []), ...map.lakes, ...map.mountains, ...map.bushes]
     if (towns.some(t => !Number.isInteger(t.x) || !Number.isInteger(t.y)) ||
-        humans.some(p => layer(p.towns[0]) !== R - 3) || objects.some(c => layer(c) > R) ||
+        humans.some(p => layer(p.towns[0]) !== R - 2) || objects.some(c => layer(c) > R) ||
         towns.some((t,i) => towns.slice(i+1).some(u => Math.abs(t.x-u.x)<3 && Math.abs(t.y-u.y)<3)))
         fail('invalid fixed towns')
     if (!force && coopStartsBalanced(map)) return {status:'balanced', iterations:0, iterationLimit:8}
