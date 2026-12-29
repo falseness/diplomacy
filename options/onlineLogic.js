@@ -169,6 +169,13 @@ const onlineObservation = {
             Object.entries({...record, coord: {x: cell.x, y: cell.y}})
                 .map(([key, value]) => [key, {value, writable: true, configurable: true}])))
         Object.defineProperty(sprite, 'playerColor', {value: record.owner ?? cell.colour})
+        // A town/barrack record's unitProduction is plain JSON ({name: 'Empty'} or {name, turns}); readers such as
+        // isPreparingUnit (atmosphericLighting.emitsLight) call its methods, so give the picture a real production.
+        if (record.unitProduction && typeof record.unitProduction === 'object') {
+            const production = unpackCellUnitProduction(record.unitProduction)
+            production.coord = {x: cell.x, y: cell.y}
+            Object.defineProperty(sprite, 'unitProduction', {value: production, writable: true, configurable: true})
+        }
         sprite.pos = sprite.calcPos()
         sprite.hpBar = new HealthBar({x: sprite.pos.x + assets.size / 2,
             y: sprite.pos.y + assets.size / 2 + margin}, sprite.maxHP)
