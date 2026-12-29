@@ -131,6 +131,10 @@ const gpuRenderer = {
         }
         return this.render()
     },
+    // TASK-1760: totals since the page loaded of the rendered frames' parts (render: syncGround, syncEntities and Pixi's
+    // renderer.render ms; relaid: entity sprites given a new texture, blend, alpha or transform by layoutSprites; rasterUploads:
+    // the entity raster slots' canvases uploaded again), read by the perf meter (?visualsPerf=1) as per-frame differences.
+    frameWork: {syncGroundMs: 0, syncEntitiesMs: 0, renderMs: 0, relaid: 0, rasterUploads: 0},
     // TASK-1753: drawAll holds this frame (drawHeldFrame): frame() renders nothing.
     held: false,
     heldFrames: 0,
@@ -143,10 +147,17 @@ const gpuRenderer = {
             this.followCamera()
             // TASK-1750: the board's ground, as the frame's Canvas 2D part left it open (drawGpuBoard).
             this.frameLight = null
+            // TASK-1760: the frame's parts timed for the perf meter (frameWork; render/visualsPerf.js work.gpu).
+            const W = this.frameWork, t0 = performance.now()
             this.syncGround()
+            const t1 = performance.now()
             // TASK-1752: the frame's recorded buildings, bloom and units (drawGpuBoard, drawAttackFx), the buildings lit.
             this.syncEntities(this.frameLight)
+            const t2 = performance.now()
             this.app.renderer.render(this.app.stage)
+            W.syncGroundMs += t1 - t0
+            W.syncEntitiesMs += t2 - t1
+            W.renderMs += performance.now() - t2
         } catch (e) {
             return this.fail(e)
         }
@@ -1166,6 +1177,7 @@ const gpuRenderer = {
             if (slot.dirty) {
                 slot.base.update()
                 slot.dirty = false
+                ++this.frameWork.rasterUploads
             }
         let ops = 0
         for (const name of this.ENTITY_SEGMENTS) {
@@ -1205,6 +1217,7 @@ const gpuRenderer = {
     // container's sprites made to draw ops in order (kept from frame to frame, the extra ones hidden).
     layoutSprites(container, ops) {
         const children = container.children, matrix = this.layoutMatrix || (this.layoutMatrix = new PIXI.Matrix())
+        const W = this.frameWork
         let k = 0
         for (const op of ops) {
             let sprite = children[k]
@@ -1214,18 +1227,37 @@ const gpuRenderer = {
             }
             ++k
             sprite.visible = true
+            // TASK-1760: the sprite's last layout (texture, blend, alpha, matrix and raster frame), for frameWork.relaid.
+            const was = sprite.__laid || (sprite.__laid = {texture: null, blend: -1, alpha: -1, m: [0, 0, 0, 0, 0, 0], w: -1, h: -1})
+            let texture, blend, alpha, w = -1, h = -1
             if (op.raster) {
                 op.raster.texture.frame = new PIXI.Rectangle(0, 0, op.w, op.h)
-                sprite.texture = op.raster.texture
-                sprite.blendMode = PIXI.BLEND_MODES.NORMAL
-                sprite.alpha = 1
+                texture = op.raster.texture
+                blend = PIXI.BLEND_MODES.NORMAL
+                alpha = 1
+                w = op.w
+                h = op.h
                 matrix.set(1, 0, 0, 1, op.x, op.y)
             }
             else {
-                sprite.texture = this.entityTexture(op)
-                sprite.blendMode = PIXI.BLEND_MODES[op.blend]
-                sprite.alpha = op.alpha
+                texture = this.entityTexture(op)
+                blend = PIXI.BLEND_MODES[op.blend]
+                alpha = op.alpha
                 matrix.set(op.m[0], op.m[1], op.m[2], op.m[3], op.m[4], op.m[5])
+            }
+            sprite.texture = texture
+            sprite.blendMode = blend
+            sprite.alpha = alpha
+            const m = was.m
+            if (was.texture !== texture || was.blend !== blend || was.alpha !== alpha || was.w !== w || was.h !== h || m[0] !== matrix.a ||
+                    m[1] !== matrix.b || m[2] !== matrix.c || m[3] !== matrix.d || m[4] !== matrix.tx || m[5] !== matrix.ty) {
+                ++W.relaid
+                was.texture = texture
+                was.blend = blend
+                was.alpha = alpha
+                was.w = w
+                was.h = h
+                m[0] = matrix.a; m[1] = matrix.b; m[2] = matrix.c; m[3] = matrix.d; m[4] = matrix.tx; m[5] = matrix.ty
             }
             sprite.transform.setFromMatrix(matrix)
             sprite.__op = op

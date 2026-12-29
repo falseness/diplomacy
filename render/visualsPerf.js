@@ -35,6 +35,7 @@
         const observedSegment = saved ? segment : lastInput === null ? 'idle-before' : start-lastInput<250 ? 'zooming' : 'settled-after'
         frame = {timestamp, start, segment:observedSegment, input: lastInput !== null && start-lastInput<250 ? lastInputType : null, visible: !document.hidden, focused: document.hasFocus(), camera: camera(), renderMs: 0, ...counters,
             surfaceCacheRevision:grid.surfaceCacheRevision, surfaceCacheStages:grid.surfaceCacheStages, surfaceCacheThreshold:grid.getSurfaceCacheGeometry().scale, rasterizations: atmosphericBackground.rasterizations, cacheBytes: atmosphericBackground.bytes()}
+        glHook()
         taskSources.enter('update')
         try { return originalLoop(timestamp) }
         finally {
@@ -74,6 +75,9 @@
             // thread (sectorsBuiltMain; workerFallback: of those, made here though the worker could have made them, or with it
             // off), the pictures dropped as stale, the builds in flight now (workerQueueDepth) and at most since.
             frame.work.sectorWorker = sectorWorkerDelta()
+            // TASK-1760: the GPU renderer's work since the previous frame (gpuDelta), on frames it rendered; none on a Canvas 2D frame.
+            const gpu = gpuDelta()
+            if (gpu) frame.work.gpu = gpu
             // TASK-1565: the sector caches' bytes now (the lit tiles' and the unit sectors' SectorCache together:
             // SECTOR_CACHE_BYTES at most) and the builds ahead of the camera since the previous frame (Grid.sectorAhead).
             const board = typeof grid !== 'undefined' ? grid : null
@@ -123,6 +127,75 @@
         out.reach = c.reach
         sectorAheadLast = Object.fromEntries(Object.entries(c).map(([k, v]) => [k, v && typeof v === 'object' ? {...v} : v]))
         return out
+    }
+    // TASK-1760: the GPU renderer's frame work (render/gpuRenderer.js, otherSettings.gpuRenderer) since the previous frame, null
+    // when it rendered no frame (Canvas 2D): frames rendered; syncGroundMs / syncEntitiesMs / renderMs (Pixi's renderer.render:
+    // the WebGL calls) and frameMs their sum (gpuRenderer.frameWork); uploads: textures uploaded (uploadsBy: ground tiles,
+    // entity sources new / again, entity raster slots, the sun light, lamp sprites); entityOps / images / rasters: the last
+    // recorded frame's entity ops (sprites of drawImage calls, rasters of other drawing); relaid: entity sprites given a new
+    // texture, blend, alpha or transform; drawCalls: WebGL draw calls (drawElements / drawArrays and instanced); textures:
+    // distinct base textures Pixi bound (renderer.texture.bind); groundRebuilds, lightComposites, lightClips.
+    const glCounts = {draws: 0, textures: new Set()}
+    let glHooked = null, gpuLast = null
+    // The GPU renderer's WebGL context and texture system counted while sampling (once per Pixi renderer; diagnostic only).
+    const glHook = () => {
+        const r = typeof gpuRenderer !== 'undefined' && gpuRenderer.app && gpuRenderer.app.renderer
+        if (!r || !r.gl || glHooked === r)
+            return
+        glHooked = r
+        const gl = r.gl
+        for (const name of ['drawElements', 'drawArrays', 'drawElementsInstanced', 'drawArraysInstanced']) {
+            const fn = gl[name]
+            if (typeof fn !== 'function')
+                continue
+            gl[name] = function(...args) {
+                if (active) ++glCounts.draws
+                return fn.apply(this, args)
+            }
+        }
+        const system = r.texture, bind = system && system.bind
+        if (typeof bind === 'function')
+            system.bind = function(texture, ...args) {
+                if (active && texture) glCounts.textures.add(texture.castToBaseTexture ? texture.castToBaseTexture() : texture)
+                return bind.call(this, texture, ...args)
+            }
+    }
+    const gpuTotals = () => {
+        const g = gpuRenderer, F = g.frameWork || {}, G = g.groundWork || {}, E = g.entityWork || {}, L = g.lightWork || {}
+        return {frames: g.frames, syncGroundMs: F.syncGroundMs || 0, syncEntitiesMs: F.syncEntitiesMs || 0, renderMs: F.renderMs || 0,
+            relaid: F.relaid || 0, rasterUploads: F.rasterUploads || 0, groundUploads: G.uploads || 0, entityUploads: E.uploads || 0,
+            entityReuploads: E.reuploads || 0, sunUploads: L.sunUploads || 0, lampTextures: L.lampTextures || 0, entityFrames: E.frames || 0,
+            groundRebuilds: G.rebuilds || 0, lightComposites: L.composites || 0, lightClips: L.clips || 0}
+    }
+    const gpuDelta = () => {
+        if (typeof gpuRenderer === 'undefined')
+            return null
+        const c = gpuTotals(), last = gpuLast || c, d = {}
+        for (const k of Object.keys(c)) d[k] = c[k] - (gpuLast ? last[k] : 0)
+        gpuLast = c
+        const draws = glCounts.draws, textures = glCounts.textures.size
+        glCounts.draws = 0
+        glCounts.textures.clear()
+        if (!(d.frames > 0))
+            return null
+        const ms = v => Math.round(v * 100) / 100, E = gpuRenderer.entityWork || {}, recorded = d.entityFrames > 0
+        const uploadsBy = {ground: d.groundUploads, entity: d.entityUploads, entityAgain: d.entityReuploads, raster: d.rasterUploads,
+            sun: d.sunUploads, lamp: d.lampTextures}
+        return {frames: d.frames, syncGroundMs: ms(d.syncGroundMs), syncEntitiesMs: ms(d.syncEntitiesMs), renderMs: ms(d.renderMs),
+            frameMs: ms(d.syncGroundMs + d.syncEntitiesMs + d.renderMs), uploads: Object.values(uploadsBy).reduce((a, b) => a + b, 0), uploadsBy,
+            entityOps: recorded ? E.ops || 0 : 0, images: recorded ? E.images || 0 : 0, rasters: recorded ? E.rasters || 0 : 0, relaid: d.relaid,
+            drawCalls: draws, textures, groundRebuilds: d.groundRebuilds, lightComposites: d.lightComposites, lightClips: d.lightClips}
+    }
+    // TASK-1760: the capture's renderer: 'WebGL' when the GPU renderer draws the frames (the setting on, Pixi there, its context
+    // not lost or failed), else 'Canvas2D'; rendererInfo: the WebGL renderer strings (gpuRenderer.rendererInfo) or the 2D context's.
+    const rendererOf = () => {
+        const g = typeof gpuRenderer !== 'undefined' ? gpuRenderer : null
+        const on = !!(g && typeof otherSettings !== 'undefined' && otherSettings.gpuRenderer && !g.lost && !g.failed && (g.app || g.available()))
+        return on ? 'WebGL' : 'Canvas2D'
+    }
+    const rendererInfoOf = renderer => {
+        const info = renderer === 'WebGL' && typeof gpuRenderer !== 'undefined' ? gpuRenderer.rendererInfo() : null
+        return info ? {context: 'webgl', ...info} : {context: '2d', renderer: null, unmasked: null, version: null}
     }
     let sectorWorkerLast = null
     const sectorWorkerDelta = () => {
@@ -1797,11 +1870,17 @@
         work = freshWork()
         report = {schemaVersion:2, environment:'user-browser', performanceStatus:'user-device-performance-unverified',
             sourceCommits:{client:query.get('clientCommit'),server:query.get('serverCommit'),provenance:'user-supplied URL; verify against source hashes'}, ...metadata, userAgent:navigator.userAgent, viewport:[innerWidth,innerHeight], dpr:devicePixelRatio,
-            renderer:'Canvas2D', refreshInterval:{method:'median of consecutive visible RAF timestamps; not hardware refresh rate'},
+            renderer:rendererOf(), refreshInterval:{method:'median of consecutive visible RAF timestamps; not hardware refresh rate'},
             board:liveBoard(), flag:otherSettings.atmosphericVisuals, initialCamera:camera(),
             samples:[], inputs:[], visibility:[], longGaps:[], invalidReasons:[]}
         if (document.hidden || !document.hasFocus()) report.invalidReasons.push('initial visibility/focus')
         lastInput=null;lastInputType=null;pointerState=null
+        // TASK-1760: the GPU renderer's counters from now (gpuDelta), its renderer strings (filled again at stop: the context may
+        // be made during the capture).
+        report.rendererInfo = rendererInfoOf(report.renderer)
+        gpuLast = typeof gpuRenderer !== 'undefined' ? gpuTotals() : null
+        glCounts.draws = 0; glCounts.textures.clear()
+        glHook()
         // TASK-1710: the magnification meter (off with {magnify: false}).
         magnifyOn = metadata.magnify !== false; magnifyMain = []
         const target=report
@@ -1822,6 +1901,9 @@
         if (!report) return null
         swapFinish(report.samples)
         playbackTrace.stop()
+        // TASK-1760: a capture whose frames the GPU renderer drew is a WebGL one (the setting turned on during it, too).
+        if (report.samples.some(s => s.work && s.work.gpu)) report.renderer = 'WebGL'
+        report.rendererInfo = rendererInfoOf(report.renderer)
         const gaps = report.samples.filter(s=>s.visible && s.gapMs>0).map(s=>s.gapMs).sort((a,b)=>a-b)
         report.refreshInterval.observedMedianMs = gaps[Math.floor(gaps.length/2)] ?? null
         report.valid = report.samples.length>1 && report.invalidReasons.length===0
