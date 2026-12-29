@@ -662,9 +662,9 @@ const CIRCLE_GROUP_GAP = 3
 // cannot be completed is retried from another first member.
 // Every portal keeps two distinct free approach cells (bipartite matching) that
 // are not portals, towns, mines or reservations, and the passable region stays
-// connected after every placement. Each human's first pair starts at the nearest
-// reachable ring cell to that human's town, keeping the nearest-portal path
-// spread level for the terrain stage; the other pairs start from the shuffled candidates.
+// connected after every placement. Portals are not dealt per human: every pair
+// starts from the seeded shuffled ring candidates, so a player may face more or
+// fewer nearby portals than another (the region still decides the category).
 function placeCirclePortals(plan, layout) {
     const {side, humans, radius} = plan, {elite, ringOuter} = plan.regions
     const targets = circleScaling(humans, plan.size).counts.portalCategories
@@ -706,19 +706,6 @@ function placeCirclePortals(plan, layout) {
         {region: 'elite', inside: layer => layer <= elite, sequence: deal(COOP_CIRCLE_ELITE_CATEGORIES)},
         {region: 'ring', inside: layer => layer > elite && layer <= ringOuter, sequence: deal(COOP_CIRCLE_RING_CATEGORIES)}
     ]
-    // Path distance from one human town: layer > R and human towns solid; mines,
-    // neutral towns and placed portals are entered but never expanded.
-    const townSet = new Set(layout.players.slice(1).map(p => idOf(p.towns[0])))
-    const pathFrom = origin => {
-        const distance = new Int32Array(side * side).fill(-1), queue = [origin]
-        distance[origin] = 0
-        for (let k = 0; k < queue.length; k++) {
-            const c = queue[k]
-            if (k > 0 && (occupied.has(c) || portalSet.has(c))) continue
-            for (const n of around(c)) if (distance[n] < 0 && !townSet.has(n)) { distance[n] = distance[c] + 1; queue.push(n) }
-        }
-        return distance
-    }
     // Elite portals touch no portal; ring portals keep CIRCLE_GROUP_GAP from
     // other ring groups (members of their own group are filtered by the caller).
     const tryPlace = (id, category, group = -1) => {
@@ -758,20 +745,13 @@ function placeCirclePortals(plan, layout) {
         if (!extend(0)) throw new Error(`Circle has no ring portal site: size=${plan.size} humans=${humans} seed=${plan.seed} category=${group.categories.join('+')} slot=${slot}`)
         portalGroups.push({slot, kind: group.kind, members})
     }
-    // First pairs first, one per human: the first member is tried in order of path
-    // distance from that human's town, so nearest-portal distances start level.
-    // The other pairs start from the shuffled candidates; packed placement instead starts
-    // each pair next to the placed ring portals (closest gap first, then
-    // cells on the band edges).
+    // Every pair starts from the shuffled candidates; packed placement instead starts
+    // each pair next to the placed ring portals (closest gap first, then cells on
+    // the band edges). The pair count is per human, the positions are not.
     const placeRing = (candidates, packed) => {
-        layout.players.slice(1).forEach((p, i) => {
-            const d = pathFrom(idOf(p.towns[0]))
-            const firsts = candidates.filter(id => d[id] > 0).sort((a, b) => d[a] - d[b])
-            placeGroup(COOP_CIRCLE_RING_GROUPS[0], i + 1, firsts, candidates, packed)
-        })
-        layout.players.slice(1).forEach((p, i) => COOP_CIRCLE_RING_GROUPS.slice(1).forEach(g => {
+        layout.players.slice(1).forEach((p, i) => COOP_CIRCLE_RING_GROUPS.forEach(g => {
             let firsts = candidates
-            if (packed) {
+            if (packed && portalGroups.length) {
                 const edge = id => Math.min(layerOf(id) - elite - 1, ringOuter - layerOf(id))
                 const key = new Map(candidates.map(id => [id, ringGap(id) * side + edge(id)]))
                 firsts = candidates.slice().sort((a, b) => key.get(a) - key.get(b))
@@ -833,8 +813,9 @@ const CIRCLE_CLUSTER_FAILURES = 32
 // layer > R as solid. A blocking cluster is kept only if the free region stays
 // one component touching every object, every human town still reaches every
 // neutral town, mine, portal and approach cell (terrain and other human towns
-// solid, objectives as endpoints) and the nearest mine/neutral-town/portal
-// spreads stay within CIRCLE_ACCESS_DISPARITY.
+// solid, objectives as endpoints) and the nearest mine/neutral-town spreads
+// stay within CIRCLE_ACCESS_DISPARITY (portals are random per player, so their
+// spread is reported but not bounded).
 function placeCircleTerrain(plan, layout) {
     const {side, humans, radius, center, counts} = plan
     const random = createCircleRandom((plan.seed ^ 0x27d4eb2f) >>> 0)
@@ -933,7 +914,7 @@ function placeCircleTerrain(plan, layout) {
         }
         if (!townIds.every((t, i) => { field(t, i); return targets.every(id => distances[i][id] >= 0) })) return false
         Object.assign(spreads, {mines: nearestSpread(mineIds), neutralTowns: nearestSpread(neutralIds), portals: nearestSpread(portalIds)})
-        if (!Object.values(spreads).every(s => s <= CIRCLE_ACCESS_DISPARITY)) return false
+        if (spreads.mines > CIRCLE_ACCESS_DISPARITY || spreads.neutralTowns > CIRCLE_ACCESS_DISPARITY) return false
         distances.forEach((d, i) => committed[i].set(d))
         committedBlocked.set(blocked); hasCommitted = true
         return true

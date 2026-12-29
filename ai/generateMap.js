@@ -85,7 +85,8 @@ function coopStartsBalanced(map) {
     const within = (values, limit) => values.every(Number.isFinite) &&
         Math.max(...values) - Math.min(...values) <= limit
     return ['gold', 'towns', 'units'].every(k => within(metrics.map(m => m[k]), COOP_START_BALANCE.assetDisparity)) &&
-        [0, 1, 2].every(k => within(metrics.map(m => m.paths[k]), COOP_START_BALANCE.pathDisparity))
+        // Mines and neutral towns stay level; portals are placed at random, not per human.
+        [0, 1].every(k => within(metrics.map(m => m.paths[k]), COOP_START_BALANCE.pathDisparity))
 }
 
 const COOP_MAP_SIZES = Object.freeze(Object.fromEntries(
