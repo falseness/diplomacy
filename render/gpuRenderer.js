@@ -65,6 +65,9 @@ const gpuRenderer = {
         // TASK-1750: the ground under everything else the world holds.
         this.groundLayer = new PIXI.Container()
         this.world.addChild(this.groundLayer)
+        // TASK-1761: the slab (its shadow, underlay and sides: syncSlab) under the cells, shown and hidden with them.
+        this.slabLayer = new PIXI.Container()
+        this.groundLayer.addChild(this.slabLayer)
         const main = typeof mainCanvas !== 'undefined' ? mainCanvas : null
         if (main && main.parentNode) main.parentNode.insertBefore(view, main)
         else document.body.appendChild(view)
@@ -350,6 +353,8 @@ const gpuRenderer = {
         this.groundLayer.visible = true
         ++this.groundWork.syncs
         const g = this.prepareGround(board), T = atmosphericLighting.TILE
+        // TASK-1761: the slab's shadow, underlay and sides (static: rebuilt only when the slab's geometry changes).
+        this.syncSlab(board)
         if (g.tilesBuilt !== g.tilesKey) {
             g.tilesBuilt = g.tilesKey
             ++this.groundWork.rebuilds
@@ -604,6 +609,172 @@ const gpuRenderer = {
             ++this.groundWork.meshes
         }
     },
+    // TASK-1761: THE SLAB ON THE GPU. The board's slab under the cells, which Grid.drawGpuBoard drew on the background canvas
+    // every frame (MapDepth.drawAtmosphericShadow, drawUnderlay, renderAtmosphericSides: 'underlay' in the perf meter), is static
+    // here, in slabLayer under the ground's meshes, in the Canvas 2D draw's order:
+    //  - the shadow: mapDepth.atmosphericShadow's raster (made as drawAtmosphericShadow makes it) as a quad over its world box;
+    //  - the underlay: the outline filled with MapDepth.GROUND_FILL (a Graphics polygon of mapDepth.outlineLoop), then
+    //    mapDepth.underlayCache (uploaded once, mipmapped as the ground's textures; an ImageBitmap from the underlay worker copied
+    //    into a canvas first, so it is premultiplied on upload as a canvas is) over the cache's regions (drawCacheRegion's bands);
+    //  - the sides: one mesh of the lower faces (sides 2..4, in mapDepth.faces' order) depth deep, each pixel's colour
+    //    renderAtmosphericSides' three-stop vertical gradient (PRISM_FACES, PRISM_FACE_EDGE) at its world y (SIDE_FRAGMENT).
+    // Built when the slab's key changes (its outline, faces, shadow raster or underlay cache: a new board, radius or map edge,
+    // the underlay worker's raster coming in): slabWork.builds; nothing is uploaded or drawn on the 2D canvases per frame.
+    slab: null,
+    slabWork: {syncs: 0, builds: 0, uploads: 0, released: 0},
+    syncSlab(board) {
+        const layer = this.slabLayer, m = typeof mapDepth !== 'undefined' ? mapDepth : null
+        if (!layer) return
+        if (!m || !otherSettings.atmosphericVisuals) {
+            layer.visible = false
+            return
+        }
+        ++this.slabWork.syncs
+        m.ensureGeometry(board)
+        if (!m.outline) {
+            layer.visible = false
+            return
+        }
+        if (!m.atmosphericShadow) m.createAtmosphericShadow()
+        // (the getter makes a pending worker job's raster now, as drawUnderlay's read does)
+        const key = [m.outline, m.faces, m.depth, m.atmosphericShadow, m.underlayCache, m.cacheBounds]
+        const s = this.slab
+        if (!s || s.key.length !== key.length || s.key.some((v, i) => v !== key[i])) this.buildSlab(m, key)
+        layer.visible = true
+    },
+    dropSlab() {
+        const s = this.slab
+        this.slab = null
+        if (!s) return
+        for (const child of this.slabLayer.removeChildren()) child.destroy()
+        for (const texture of s.textures) {
+            texture.destroy(true)
+            ++this.slabWork.released
+        }
+    },
+    // A quad mesh of the texture's world rectangles ({x, y, w, h, u0, v0, u1, v1}), premultiplied source-over.
+    slabQuads(texture, rects) {
+        const pos = [], uv = [], index = []
+        for (const r of rects) {
+            const v = pos.length / 2
+            pos.push(r.x, r.y, r.x + r.w, r.y, r.x + r.w, r.y + r.h, r.x, r.y + r.h)
+            uv.push(r.u0, r.v0, r.u1, r.v0, r.u1, r.v1, r.u0, r.v1)
+            index.push(v, v + 1, v + 2, v, v + 2, v + 3)
+        }
+        const geometry = new PIXI.Geometry()
+            .addAttribute('aPos', new Float32Array(pos), 2)
+            .addAttribute('aUV', new Float32Array(uv), 2)
+            .addIndex(new Uint16Array(index))
+        return new PIXI.Mesh(geometry, PIXI.Shader.from(this.LIGHT_VERTEX, this.LIGHT_FRAGMENT, {uSampler: texture, uAlpha: 1}))
+    },
+    SIDE_VERTEX: `
+        precision highp float;
+        attribute vec2 aPos;
+        attribute vec2 aRange;
+        attribute vec3 aC0;
+        attribute vec3 aC1;
+        attribute vec3 aC2;
+        uniform mat3 projectionMatrix;
+        uniform mat3 translationMatrix;
+        varying float vY;
+        varying vec2 vRange;
+        varying vec3 vC0;
+        varying vec3 vC1;
+        varying vec3 vC2;
+        void main() {
+            gl_Position = vec4((projectionMatrix * translationMatrix * vec3(aPos, 1.0)).xy, 0.0, 1.0);
+            vY = aPos.y;
+            vRange = aRange;
+            vC0 = aC0;
+            vC1 = aC1;
+            vC2 = aC2;
+        }`,
+    // A face's vertical gradient (Canvas 2D's linear gradient from vRange.x to vRange.y, padded: stops 0, uEdge, 1), opaque.
+    SIDE_FRAGMENT: `
+        precision highp float;
+        varying float vY;
+        varying vec2 vRange;
+        varying vec3 vC0;
+        varying vec3 vC1;
+        varying vec3 vC2;
+        uniform float uEdge;
+        void main() {
+            float t = clamp((vY - vRange.x) / (vRange.y - vRange.x), 0.0, 1.0);
+            vec3 col = t < uEdge ? mix(vC0, vC1, t / uEdge) : mix(vC1, vC2, (t - uEdge) / (1.0 - uEdge));
+            gl_FragColor = vec4(col, 1.0);
+        }`,
+    buildSlab(m, key) {
+        this.dropSlab()
+        const s = this.slab = {key, textures: []}, layer = this.slabLayer, W = this.slabWork
+        ++W.builds
+        const upload = (source, mipmap) => {
+            const texture = new PIXI.Texture(new PIXI.BaseTexture(source,
+                {mipmap: mipmap ? PIXI.MIPMAP_MODES.ON : PIXI.MIPMAP_MODES.OFF, scaleMode: PIXI.SCALE_MODES.LINEAR}))
+            s.textures.push(texture)
+            ++W.uploads
+            return texture
+        }
+        // The shadow (drawAtmosphericShadow: drawImage of its raster over its box).
+        const shadow = m.atmosphericShadow
+        if (shadow)
+            layer.addChild(this.slabQuads(upload(shadow.canvas, false),
+                [{x: shadow.left, y: shadow.top, w: shadow.width, h: shadow.height, u0: 0, v0: 0, u1: 1, v1: 1}]))
+        // The underlay (drawUnderlay): the outline's fill, then the cache over its regions.
+        let cache = key[4]
+        const bounds = m.cacheBounds
+        if (cache && bounds) {
+            if (m.outlineLoop && m.outlineLoop.length > 2) {
+                const fill = new PIXI.Graphics()
+                fill.beginFill(parseInt(MapDepth.GROUND_FILL.slice(1), 16), 1)
+                fill.drawPolygon(m.outlineLoop.flatMap(p => [p.x, p.y]))
+                fill.endFill()
+                layer.addChild(fill)
+            }
+            if (typeof HTMLCanvasElement === 'undefined' || !(cache instanceof HTMLCanvasElement)) {
+                const copy = document.createElement('canvas')
+                copy.width = cache.width
+                copy.height = cache.height
+                copy.getContext('2d').drawImage(cache, 0, 0)
+                cache = copy
+            }
+            const rects = []
+            for (const r of m.cacheRegions) {
+                if (r.right <= r.left || r.bottom <= r.top) continue
+                rects.push({x: r.left, y: r.top, w: r.right - r.left, h: r.bottom - r.top,
+                    u0: (r.left - bounds.left) / bounds.width, v0: (r.top - bounds.top) / bounds.height,
+                    u1: (r.right - bounds.left) / bounds.width, v1: (r.bottom - bounds.top) / bounds.height})
+            }
+            if (rects.length) layer.addChild(this.slabQuads(upload(cache, true), rects))
+        }
+        // The sides (renderAtmosphericSides).
+        const depth = m.depth, pos = [], range = [], c0 = [], c1 = [], c2 = [], index = []
+        const rgb = css => this.cssColor(css).rgb
+        for (const face of m.faces) {
+            if (face.side < 2 || face.side > 4) continue
+            const colors = MapDepth.PRISM_FACES[face.notch ? 'notch' : face.side].map(rgb)
+            const y0 = Math.min(face.begin.y, face.end.y), y1 = Math.max(face.begin.y, face.end.y) + depth
+            const v = pos.length / 2
+            pos.push(face.begin.x, face.begin.y, face.end.x, face.end.y, face.end.x, face.end.y + depth, face.begin.x, face.begin.y + depth)
+            for (let k = 0; k < 4; ++k) {
+                range.push(y0, y1)
+                c0.push(...colors[0])
+                c1.push(...colors[1])
+                c2.push(...colors[2])
+            }
+            index.push(v, v + 1, v + 2, v, v + 2, v + 3)
+        }
+        if (index.length) {
+            const n = pos.length / 2
+            const geometry = new PIXI.Geometry()
+                .addAttribute('aPos', new Float32Array(pos), 2)
+                .addAttribute('aRange', new Float32Array(range), 2)
+                .addAttribute('aC0', new Float32Array(c0), 3)
+                .addAttribute('aC1', new Float32Array(c1), 3)
+                .addAttribute('aC2', new Float32Array(c2), 3)
+                .addIndex(n > 65535 ? new Uint32Array(index) : new Uint16Array(index))
+            layer.addChild(new PIXI.Mesh(geometry, PIXI.Shader.from(this.SIDE_VERTEX, this.SIDE_FRAGMENT, {uEdge: MapDepth.PRISM_FACE_EDGE})))
+        }
+    },
     // TASK-1751 (GPU renderer trial 3/5): THE LIGHT ON THE GPU GROUND. Canvas 2D lights the ground with the light map
     // (atmosphericLighting.buildSteps: the sun - the key light's ambient gradient times the rim's and the shafts' shade - multiplied,
     // then the gain - the key light's gain plus the shafts' and the rim's lift - colour-dodged), clipped to the stone (the
@@ -798,7 +969,8 @@ const gpuRenderer = {
         }
     },
     // TASK-1752 (GPU renderer trial 4/5): THE ENTITIES ON THE GPU. With the ground on the GPU (groundOn) the frame's canvases are,
-    // bottom to top: the background canvas (#gpuBackCanvas, Canvas 2D: the sky, hints, slab shadow, underlay and sides: backContext),
+    // bottom to top: the background canvas (#gpuBackCanvas, Canvas 2D: the sky and hints: backContext; TASK-1761: the slab's
+    // shadow, underlay and sides moved onto the GPU canvas, syncSlab),
     // this WebGL canvas (the ground, then the buildings lit, the lamps' bloom, the units, bars, silhouettes, move tweens and attack /
     // heal effects) and the main canvas, transparent over the board (the cell texts, borders, selection and interface over it).
     // The entities are not drawn by new code: Grid's own passes (drawOther 'buildings', atmosphericLighting.bloom, drawOther

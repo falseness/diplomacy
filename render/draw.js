@@ -91,7 +91,8 @@ function drawBoard() {
 // TASK-1750 (GPU renderer trial 2/5): the board's frame with the ground on the GPU (render/gpuRenderer.js): drawn at the camera
 // every frame (no zoom raster or levels, no level-of-detail recording or held frame), the sky and the slab's shadow, underlay and
 // sides, then what Grid.draw draws over the ground (Grid.drawGpuBoard). False: the selection overlay follows (drawMain).
-// TASK-1752: the sky, hints, shadow, underlay and sides on the background canvas under the GPU canvas (gpuRenderer.backContext),
+// TASK-1752: the sky, hints, shadow, underlay and sides on the background canvas under the GPU canvas (gpuRenderer.backContext;
+// TASK-1761: the shadow, underlay and sides now static on the GPU canvas, gpuRenderer.syncSlab),
 // the entities on the GPU canvas (Grid.drawGpuBoard records them); the main canvas cleared (transparent over both) for the
 // overlays and the interface.
 function drawGpuBoard(ctx) {

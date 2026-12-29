@@ -11593,7 +11593,8 @@ class Grid extends SpritesGroup {
     // TASK-1750 (render/draw.js drawGpuBoard): the board with its ground on the GPU canvas (gpuRenderer): the slab's shadow,
     // underlay and sides, the overlays as draw() draws them. No surface cache, lit view, levels, unit sectors or level-of-detail
     // recording.
-    // TASK-1752: the shadow, underlay and sides on the background canvas under the GPU canvas (back: gpuRenderer.backContext);
+    // TASK-1752: the shadow, underlay and sides on the background canvas under the GPU canvas (back: gpuRenderer.backContext;
+    // TASK-1761: now on the GPU canvas under the cells, gpuRenderer.syncSlab);
     // the buildings, the lamps' bloom and the units pass (with the move tweens, observation and remote effects) drawn into the
     // GPU renderer's recording context (gpuRenderer.beginEntities: its sprites, in this order, drawn on the GPU canvas, the
     // buildings lit there); ctx (the main canvas, transparent over the board) gets the cell texts and borders.
@@ -11606,9 +11607,7 @@ class Grid extends SpritesGroup {
         this.frameStandIns = 0
         this.unitFrame = undefined
         this.litFrame = undefined
-        mapDepth.drawAtmosphericShadow(back, this)
-        mapDepth.drawUnderlay(back, this)
-        mapDepth.renderAtmosphericSides(back)
+        // TASK-1761: the slab's shadow, underlay and sides are the GPU canvas's (gpuRenderer.syncSlab: static, under the cells).
         const t = ctx.getTransform()
         this.visibleDraw = {frame: typeof Grid.frameNo === 'number' ? Grid.frameNo : undefined, t: {a: t.a, d: t.d, e: t.e, f: t.f},
             cw: ctx.canvas.width, ch: ctx.canvas.height, surface: 'gpu'}
