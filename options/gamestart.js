@@ -1997,6 +1997,20 @@ class GameManager {
 let lastGameFrameTime = undefined
 let framesPerSecond = 60
 let gameLoopFrame = false
+// Runs one step of a game-loop frame; an exception is logged (console.error with its stack, at most once per
+// distinct step + message, then a count every 600 repeats) instead of escaping and stopping the loop.
+const gameLoopErrors = new Map()
+function gameLoopGuard(step, run) {
+    try {
+        return run()
+    } catch (error) {
+        const key = step + ': ' + (error && error.message)
+        const count = (gameLoopErrors.get(key) || 0) + 1
+        gameLoopErrors.set(key, count)
+        if (count === 1) console.error('game loop ' + step + ' failed; the frame is skipped', error)
+        else if (count % 600 === 0) console.error('game loop ' + step + ' failed ' + count + ' times: ' + key)
+    }
+}
 function gameLoop(frameTime) {
     const defaultFrameDuration = 1000 / 60
     const actualFrameDuration = lastGameFrameTime == undefined ? defaultFrameDuration :
@@ -2008,19 +2022,21 @@ function gameLoop(frameTime) {
         framesPerSecond = framesPerSecond * 0.9 + currentFps * 0.1
     }
 
-    gameEvent.moveScreen(frameDuration, frameTime)
+    // A frame that throws is reported and skipped; the loop always schedules the next frame, so one bad
+    // draw no longer freezes the game for good (gameLoopGuard).
+    gameLoopGuard('moveScreen', () => gameEvent.moveScreen(frameDuration, frameTime))
     // TASK-1721: the tutorial tip's thinking clock (options/tutorialManager.js TutorialTips).
-    TutorialTips.frame(frameTime)
+    gameLoopGuard('tutorialTips', () => TutorialTips.frame(frameTime))
     // TASK-1518: drawAll called by this loop (Grid.holdStartFrame holds only such frames).
     gameLoopFrame = true
     try {
-        drawAll()
+        gameLoopGuard('drawAll', drawAll)
     } finally {
         gameLoopFrame = false
     }
     // TASK-1749: the GPU canvas under the main canvas (otherSettings.gpuRenderer; off: hidden, nothing made).
     if (typeof gpuRenderer !== 'undefined')
-        gameExit ? gpuRenderer.hide() : gpuRenderer.frame()
+        gameLoopGuard('gpuRenderer', () => gameExit ? gpuRenderer.hide() : gpuRenderer.frame())
     if (gameExit) {
         gameExit = false
         lastGameFrameTime = undefined
