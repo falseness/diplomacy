@@ -1,7 +1,7 @@
 {
   "format": 1,
   "algorithm": "sha256(path NUL bytes NUL ...)",
-  "rulesVersion": "f692d615b5d2e6ef4e8218fb704db8e7e133b6647735346efaeb73807fd12c55",
+  "rulesVersion": "e782454b1599bb90cac93183727f9a5ef04f8b85c74f1fe117dea2c0fffac0d4",
   "scripts": [
     {
       "path": "options/assert.js",
@@ -110,8 +110,8 @@
     },
     {
       "path": "ai/coop-circle-plan.js",
-      "sha256": "a59865cfe5aad15b19c5e8498764e60f87c3d56471d837dd5da55a502694e2c5",
-      "bytes": 71796
+      "sha256": "e0e16a030645ebdece3a587f7522768d1dfd9280967a4d867fce1c3c9fd1c2f5",
+      "bytes": 74904
     },
     {
       "path": "ai/generateMap.js",

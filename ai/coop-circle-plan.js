@@ -718,6 +718,11 @@ const COOP_CIRCLE_RING_GROUPS = Object.freeze([...Array(3)].map(() =>
     Object.freeze({kind: 'pair', categories: Object.freeze(['melee', 'ranged'])})))
 const CIRCLE_GROUP_SPAN = 2
 const CIRCLE_GROUP_GAP = 3
+// Ring and middle portals sit near their owner: within CIRCLE_PORTAL_ARC degrees (at most
+// 180 / humans) of the angle of the owning human's town, seen from the map centre. A region
+// that does not fit is retried with the arc widened by CIRCLE_PORTAL_ARC_STEP up to 180.
+const CIRCLE_PORTAL_ARC = 45
+const CIRCLE_PORTAL_ARC_STEP = 15
 
 // Portals after placeCircleExpansions, in three regions with a wall layer between
 // each pair: core categories (chaos, siege) packed in the core (layer <= core,
@@ -730,9 +735,14 @@ const CIRCLE_GROUP_GAP = 3
 // cannot be completed is retried from another first member.
 // Every portal keeps two distinct free approach cells (bipartite matching) that
 // are not portals, towns, mines or reservations, and the passable region stays
-// connected after every placement. Portals are not dealt per human: every pair
-// starts from the seeded shuffled ring candidates, so a player may face more or
-// fewer nearby portals than another (the region still decides the category).
+// connected after every placement. Ring groups and each human's share of the middle
+// categories are dealt to that human and placed near it (circlePortalArcs); the middle
+// remainder goes near any human. Core portals stay packed in the centre.
+function circlePortalArcs(humans) {
+    const first = Math.min(CIRCLE_PORTAL_ARC, 180 / Math.max(1, humans)), arcs = []
+    for (let a = first; a < 180; a += CIRCLE_PORTAL_ARC_STEP) arcs.push(a)
+    return [...arcs, 180]
+}
 function placeCirclePortals(plan, layout) {
     const {side, humans, radius} = plan, {core, middleInner, elite, ringInner, ringOuter} = plan.regions
     const targets = circleScaling(humans, plan.size).counts.portalCategories
@@ -747,6 +757,16 @@ function placeCirclePortals(plan, layout) {
     const hex = (a, b) => circleHexDistance(cell(a), cell(b))
     const free = n => !occupied.has(n) && !reserved.has(n) && !portalSet.has(n)
     const wallLayers = circleWallLayers(plan.regions), onWall = n => wallLayers.includes(layerOf(n)) ? 1 : 0
+    // Angle from the map centre, as placeCircleTerrain measures it; owner -1 means any human.
+    const cx = 1.5 * radius, cy = Math.sqrt(3) * (radius + 0.5 * (radius & 1))
+    const angleOf = id => { const x = id % side, y = Math.floor(id / side)
+        return Math.atan2(Math.sqrt(3) * (y + 0.5 * (x & 1)) - cy, 1.5 * x - cx) * 180 / Math.PI }
+    const turn = a => { a %= 360; return a > 180 ? a - 360 : a < -180 ? a + 360 : a }
+    const homeAngles = layout.players.slice(1).map(p => angleOf(idOf(p.towns[0])))
+    const arcOf = (id, h) => h >= 0 ? Math.abs(turn(angleOf(id) - homeAngles[h]))
+        : Math.min(...homeAngles.map(a => Math.abs(turn(angleOf(id) - a))))
+    const near = (list, h, arc) => list.filter(id => arcOf(id, h) <= arc)
+    const arcs = circlePortalArcs(humans), usedArcs = {}
     // Two distinct approach cells per portal, or null.
     const approaches = () => {
         // Cells on a wall layer come last, so the walls keep their planned entrances.
@@ -821,8 +841,9 @@ function placeCirclePortals(plan, layout) {
     // Every pair starts from the shuffled candidates; packed placement instead starts
     // each pair next to the placed ring portals (closest gap first, then cells on
     // the band edges). The pair count is per human, the positions are not.
-    const placeRing = (candidates, packed) => {
+    const placeRing = (all, packed, arc) => {
         layout.players.slice(1).forEach((p, i) => COOP_CIRCLE_RING_GROUPS.forEach(g => {
+            const candidates = near(all, i, arc)
             let firsts = candidates
             if (packed && portalGroups.length) {
                 const edge = id => Math.min(layerOf(id) - ringInner, ringOuter - layerOf(id))
@@ -854,19 +875,26 @@ function placeCirclePortals(plan, layout) {
                 while (groupOf.length && groupOf[groupOf.length - 1] >= 0) unplace()
                 portalGroups.length = 0
             }
-            const tries = [[candidates, false], [candidates, true]]
+            const tries = arcs.flatMap(arc => [[candidates, false, arc], [candidates, true, arc]])
             for (let t = 0; t < tries.length; t++) {
-                try { placeRing(...tries[t]); break } catch (error) {
+                try { placeRing(...tries[t]); usedArcs.ring = tries[t][2]; break } catch (error) {
                     clearRing()
                     if (t === tries.length - 1) throw error
                 }
             }
             continue
         }
-        for (const category of group.sequence) {
-            if (!candidates.some(id => tryPlace(id, category, group.group)))
+        // Middle: the k-th per-human block of the deal belongs to human k, the remainder to any human.
+        const block = group.region === 'middle'
+            ? COOP_CIRCLE_MIDDLE_CATEGORIES.reduce((n, c) => n + Math.floor(targets[c] / humans), 0) : 0
+        group.sequence.forEach((category, k) => {
+            const owner = block && k < block * humans ? Math.floor(k / block) : -1
+            const tiers = group.region === 'middle' ? arcs : [180]
+            const arc = tiers.find(a => near(candidates, owner, a).some(id => tryPlace(id, category, group.group)))
+            if (arc === undefined)
                 throw new Error(`Circle has no ${group.region} portal site: size=${plan.size} humans=${humans} seed=${plan.seed} category=${category}`)
-        }
+            if (group.region === 'middle') usedArcs.middle = Math.max(usedArcs.middle || 0, arc)
+        })
     }
     const categoryCounts = Object.fromEntries(Object.keys(targets).map(c => [c, categories.filter(k => k === c).length]))
     if (Object.keys(targets).some(c => categoryCounts[c] !== targets[c]))
@@ -884,17 +912,19 @@ function placeCirclePortals(plan, layout) {
         portals: portals.map((id, i) => ({...cell(id), category: categories[i]})),
         portalCategories: categoryCounts,
         portalGroups: portalGroups.map(g => ({slot: g.slot, kind: g.kind, members: g.members.slice()})),
+        portalArcs: {...usedArcs},
         portalApproaches: portals.map((id, i) => ({portal: cell(id), cells: assigned[i].map(cell)}))
     }
 }
 
 const CIRCLE_TERRAIN_KINDS = Object.freeze({mountains: 1, lakes: 2, bushes: 3})
-// "Rooms": seeded walls between the portal regions made of irregular
-// mountain/lake blobs, like the clusters elsewhere on the board. Each wall has one
-// blob per CIRCLE_WALL_SPACING cells of its ring (at least CIRCLE_WALL_MIN_BLOBS),
-// CIRCLE_WALL_FILL wall cells per ring cell in all, blob cells within
-// CIRCLE_WALL_BAND layers of the wall layer, and a corridor of about
-// CIRCLE_WALL_GAP cells between neighbouring blobs that stays free of all terrain.
+// "Rooms": seeded walls on the free layer between two portal levels (core | middle,
+// middle | common ring), so each wall traces the circle around a portal disk. Each wall has
+// CIRCLE_WALL_BLOB_FACTOR x one blob per CIRCLE_WALL_SPACING cells of its ring (at least
+// CIRCLE_WALL_MIN_BLOBS) of mountains or lakes; a blob takes every open cell of its arc
+// within CIRCLE_WALL_BAND layers of the wall layer, and a door of CIRCLE_WALL_GAP cells
+// between neighbouring blobs stays free of all terrain. CIRCLE_WALL_FILL is unused since
+// the blobs fill their arcs.
 const CIRCLE_WALL_SPACING = 12
 const CIRCLE_WALL_MIN_BLOBS = 3
 const CIRCLE_WALL_FILL = 0.6
@@ -902,7 +932,9 @@ const CIRCLE_WALL_FILL = 0.6
 // top, so the blobs elsewhere keep the amount they had at fill 0.4.
 const CIRCLE_WALL_BUDGET_SHARE = 2 / 3
 const CIRCLE_WALL_BAND = 1
-const CIRCLE_WALL_GAP = 2
+const CIRCLE_WALL_GAP = 1
+// Blobs per wall x1.5 over the spacing rule above.
+const CIRCLE_WALL_BLOB_FACTOR = 1.5
 
 // Wall layers: between the core and the middle ring, and between the middle ring
 // and the common ring (the free layer left between each pair of portal regions).
@@ -1130,10 +1162,12 @@ function placeCircleTerrain(plan, layout) {
     const walls = {layers: [], cells: 0, blobs: 0, cutBlobs: 0, byKind: {1: 0, 2: 0}}
     for (const layer of circleWallLayers(plan.regions)) {
         if (layer === null) continue
-        const ringCells = 6 * layer, count = Math.max(CIRCLE_WALL_MIN_BLOBS, Math.round(ringCells / CIRCLE_WALL_SPACING))
-        const width = 2 * Math.PI / count, gap = (CIRCLE_WALL_GAP + 0.5) * 2 * Math.PI / ringCells
+        const ringCells = 6 * layer, count = Math.round(CIRCLE_WALL_BLOB_FACTOR * Math.max(CIRCLE_WALL_MIN_BLOBS, Math.round(ringCells / CIRCLE_WALL_SPACING)))
+        const width = 2 * Math.PI / count, cellArc = 2 * Math.PI / ringCells
         const offset = random() * 2 * Math.PI
         const centres = [...Array(count)].map((_, b) => offset + b * width + (random() - 0.5) * 0.4 * width)
+        // Door after each blob: CIRCLE_WALL_GAP or one cell more, at random.
+        const doors = centres.map(() => (CIRCLE_WALL_GAP + (random() < 0.5 ? 0 : 1)) * cellArc)
         const weights = centres.map(() => 0.5 + random()), total = weights.reduce((a, b) => a + b, 0)
         const band = []
         for (let id = 0; id < area; id++) if (Math.abs(layers[id] - layer) <= CIRCLE_WALL_BAND) band.push(id)
@@ -1144,12 +1178,15 @@ function placeCircleTerrain(plan, layout) {
             centres.forEach((c, b) => { const d = Math.abs(turn(a - c)); if (d < bestDiff) { bestDiff = d; best = b } })
             const prev = centres[(best + count - 1) % count], next = centres[(best + 1) % count]
             const half = Math.min(Math.abs(turn(centres[best] - prev)), Math.abs(turn(next - centres[best]))) / 2
-            return [id, bestDiff <= half - gap / 2 ? best : -1]
+            const side = turn(a - centres[best]) >= 0 ? best : (best + count - 1) % count
+            return [id, bestDiff <= half - doors[side] / 2 ? best : -1]
         }))
         let cells = 0
         for (let b = 0; b < count; b++) {
-            const size = Math.max(2, Math.round(CIRCLE_WALL_FILL * ringCells * weights[b] / total))
             const mine = band.filter(id => sectorOf.get(id) === b && open(id))
+            // About as many cells as its arc has on the wall layer (x0.8-1.6), grown irregularly
+            // into the band with wall-layer cells three times as likely, so blobs bulge but hug the circle.
+            const size = Math.max(2, Math.round(mine.filter(id => layers[id] === layer).length * (0.8 + 0.8 * random())))
             const near = mine.filter(id => layers[id] === layer).sort((p, q) =>
                 Math.abs(turn(angleOf(p) - centres[b])) - Math.abs(turn(angleOf(q) - centres[b])))
             if (!near.length) continue
@@ -1160,7 +1197,9 @@ function placeCircleTerrain(plan, layout) {
                 for (const c of blob) for (let j = adjacentStart[c]; j < adjacentStart[c + 1]; j++)
                     if (allowed.has(adjacent[j]) && !next.includes(adjacent[j])) next.push(adjacent[j])
                 if (!next.length) break
-                const id = next[pick(next.length)]
+                const weight = id => layers[id] === layer ? 3 : 1, sum = next.reduce((t, id) => t + weight(id), 0)
+                let r = random() * sum, id = next[next.length - 1]
+                for (const n of next) { r -= weight(n); if (r < 0) { id = n; break } }
                 blob.push(id); allowed.delete(id)
             }
             // The kind further below its share of the targets; a tie is broken at random.
@@ -1214,5 +1253,5 @@ if (typeof module !== 'undefined' && module.exports) {
     module.exports = {planCoopCircle, placeCircleStarts, placeCircleExpansions, placeCirclePortals, placeCircleTerrain, circleRingOrder, circlePassableConnected, circleRadiusPlan, circleCapacityAt, circleRegions, clearCirclePlanCache,
         createCircleRandom, circleNeighbours, COOP_CIRCLE_ELITE_CATEGORIES, COOP_CIRCLE_CORE_CATEGORIES, COOP_CIRCLE_MIDDLE_CATEGORIES, CIRCLE_RING_SHIFT, CIRCLE_TOWN_DISTANCE, CIRCLE_LEGEND,
         CIRCLE_MAX_GROWTH, CIRCLE_ACCESS_DISPARITY, COOP_CIRCLE_RING_CATEGORIES, COOP_CIRCLE_RING_GROUPS, CIRCLE_TERRAIN_KINDS,
-        circleWallLayers, CIRCLE_WALL_SPACING, CIRCLE_WALL_MIN_BLOBS, CIRCLE_WALL_FILL, CIRCLE_WALL_BUDGET_SHARE, CIRCLE_WALL_BAND, CIRCLE_WALL_GAP}
+        circleWallLayers, CIRCLE_WALL_BLOB_FACTOR, CIRCLE_WALL_SPACING, CIRCLE_WALL_MIN_BLOBS, CIRCLE_WALL_FILL, CIRCLE_WALL_BUDGET_SHARE, CIRCLE_WALL_BAND, CIRCLE_WALL_GAP, CIRCLE_PORTAL_ARC, CIRCLE_PORTAL_ARC_STEP, circlePortalArcs}
 }
