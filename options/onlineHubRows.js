@@ -9,7 +9,7 @@ function hubSettingsText(settings) {
         ? `co-op: humans ${settings.coop?.humans}, seed ${settings.coop?.seed}, size ${settings.coop?.size}`
         : `competitive: ${settings.mapName}, ${settings.players} players`]
     if (settings.fogOfWar) parts.push('fog')
-    if (settings.asyncMoves === true) parts.push('asynchronous moves')
+    if (settings.asyncMoves === true) parts.push('clock pauses when away')
     return parts.join(' · ')
 }
 
@@ -22,7 +22,7 @@ function hubSettingsFields(settings) {
     const size = settings.coop?.size
     const tags = [coop ? `${settings.coop?.humans} humans` : `${settings.players} players`]
     if (settings.fogOfWar) tags.push('fog')
-    if (settings.asyncMoves === true) tags.push('async')
+    if (settings.asyncMoves === true) tags.push('away pause')
     if (coop) tags.push(`seed ${settings.coop?.seed}`)
     return {
         title: coop ? HUB_COOP_SIZE_TITLES[size] || `${size} map` : settings.mapName,

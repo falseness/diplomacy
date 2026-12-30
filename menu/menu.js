@@ -1459,7 +1459,7 @@ const HUB_ICONS = {
         ['M', 16, 14], ['C', 19, 14, 21, 16.2, 21, 19]],
     fog: [['M', 7, 15], ['C', 3.5, 15, 3.5, 9, 7.5, 9.2], ['C', 8.2, 4.5, 15.5, 4, 16.6, 8.5], ['C', 20.6, 8.5, 20.6, 15, 17, 15],
         ['L', 7, 15], ['M', 5, 19], ['L', 19, 19]],
-    async: [['M', 4, 9], ['L', 17, 9], ['L', 14, 6], ['M', 20, 15], ['L', 7, 15], ['L', 10, 18]],
+    awayPause: [['M', 4, 9], ['L', 17, 9], ['L', 14, 6], ['M', 20, 15], ['L', 7, 15], ['L', 10, 18]],
     seed: [['R', 4, 4, 16, 16, 3], ['O', 9, 9, 1], ['O', 15, 15, 1], ['O', 15, 9, 1], ['O', 9, 15, 1]],
     door: [['M', 6, 21], ['L', 6, 4], ['L', 16, 4], ['L', 16, 21], ['M', 3, 21], ['L', 21, 21], ['O', 13, 12, 0.4]],
     // The setup screens' check mark and stepper chevrons (create-game concept symbols).
@@ -1496,11 +1496,11 @@ function hubDrawIcon(ctx, name, x, y, size, color, lineWidth = 2) {
     ctx.restore()
 }
 
-// A tag's icon: people for the seat count, a cloud for fog, arrows for async moves, a die for the co-op seed.
+// A tag's icon: people for the seat count, a cloud for fog, arrows for the clock that pauses when away, a die for the co-op seed.
 function hubTagIcon(tag) {
     if (/player|human/.test(tag)) return 'people'
     if (tag === 'fog') return 'fog'
-    if (tag === 'async') return 'async'
+    if (tag === 'away pause') return 'awayPause'
     if (tag.startsWith('seed')) return 'seed'
     return null
 }
@@ -1540,22 +1540,30 @@ function hubDrawLabelTag(ctx, text, right, y, fill, color) {
 }
 
 // The tag chips (icon + text on a translucent pill) from x on line y within maxWidth: whole chips while they fit; only
-// the first one may end with an ellipsis. Returns the width drawn.
+// the first one may end with an ellipsis. A chip without text (hubChipTexts) is its icon alone. Returns the width drawn.
 function hubDrawChips(ctx, tags, x, y, maxWidth) {
     const u = hubUnit(), font = hubFont(1.5 * u), h = 2.1 * u, pad = 0.55 * u, iconSize = 1.35 * u, gap = 0.5 * u
+    const texts = hubChipTexts(ctx, tags, maxWidth)
     let left = x
-    for (const tag of tags) {
+    for (const [i, tag] of tags.entries()) {
         const icon = hubTagIcon(tag), iconRoom = icon ? iconSize + 0.3 * u : 0
         ctx.font = font
         const room = x + maxWidth - left - 2 * pad - iconRoom
-        const text = left === x ? hubEllipsis(ctx, tag, room) : tag
+        if (!texts[i]) {
+            if (left + 2 * pad + iconSize > x + maxWidth) break
+            hubPill(ctx, left, y, 2 * pad + iconSize, h, HUB_CARD.chip)
+            hubDrawIcon(ctx, icon, left + pad + iconSize / 2, y, iconSize, HUB_CARD.icon)
+            left += 2 * pad + iconSize + gap
+            continue
+        }
+        const text = left === x ? hubEllipsis(ctx, texts[i], room) : texts[i]
         if (!text || text === '…' || ctx.measureText(text).width > room) break
         const width = 2 * pad + iconRoom + ctx.measureText(text).width
         hubPill(ctx, left, y, width, h, HUB_CARD.chip)
         if (icon) hubDrawIcon(ctx, icon, left + pad + iconSize / 2, y, iconSize, HUB_CARD.icon)
         hubText(ctx, text, left + pad + iconRoom, y, font, HUB_CARD.chipText)
         left += width + gap
-        if (text !== tag) break
+        if (text !== texts[i]) break
     }
     return Math.max(0, left - gap - x)
 }
@@ -1573,12 +1581,25 @@ function hubDrawDot(ctx, x, y, colour, u = hubUnit(), diameter = 1.15) {
     ctx.restore()
 }
 
-// The width hubDrawChips takes for every tag whole.
-function hubChipsWidth(ctx, tags) {
+// The chips' texts within maxWidth: the tags, but where 'away pause' would not fit the chips before it give it room: the
+// seat count as its number, then fog as its icon alone (''); last 'away pause' itself as its icon alone.
+function hubChipTexts(ctx, tags, maxWidth) {
+    const upTo = tags.indexOf('away pause') + 1
+    let texts = tags
+    for (const shorten of [text => text.replace(/ (players|humans)$/, ''), text => text === 'fog' ? '' : text,
+        text => text === 'away pause' ? '' : text]) {
+        if (!upTo || hubChipsWidth(ctx, tags.slice(0, upTo), texts) <= maxWidth) break
+        texts = texts.map(shorten)
+    }
+    return texts
+}
+
+// The width hubDrawChips takes for every tag whole, or for the chips' given texts.
+function hubChipsWidth(ctx, tags, texts = tags) {
     const u = hubUnit(), pad = 0.55 * u, iconSize = 1.35 * u, gap = 0.5 * u
     ctx.font = hubFont(1.5 * u)
-    return tags.reduce((sum, tag) => sum + 2 * pad + (hubTagIcon(tag) ? iconSize + 0.3 * u : 0) + ctx.measureText(tag).width + gap,
-        0) - (tags.length ? gap : 0)
+    return tags.reduce((sum, tag, i) => sum + 2 * pad + (hubTagIcon(tag) ? iconSize + (texts[i] ? 0.3 * u : 0) : 0) +
+        ctx.measureText(texts[i]).width + gap, 0) - (tags.length ? gap : 0)
 }
 
 // The width of player names as hubDrawPlayers draws them (a dot before each), all shown.
