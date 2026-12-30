@@ -245,7 +245,7 @@ function createTutorial19Map() {
         }
     )
     map.portals = [
-        {x: 7, y: 1, category: 'melee'},
+        {x: 7, y: 1, category: 'brute'},
         {x: 7, y: 2, category: 'heavy'},
         {x: 8, y: 0, category: 'mage'},
         {x: 8, y: 1, category: 'mage'},
@@ -259,7 +259,7 @@ function createTutorial19Map() {
 function createTutorial21Map() {
     // All as one: red has no town (so no economy, see options/gamestart.js createPlayers) and two groups, a KOHb with
     // three noobs in the north-east (9,2), (8,1), (9,1), (9,3) and four wounded noobs (hp 1) in the south (1,7),
-    // (2,8), (3,8), (5,8). A ranged demon portal (4,4) in the middle is ringed by six ember archers on its six
+    // (2,8), (3,8), (5,8). An ember archer portal (4,4) in the middle is ringed by six ember archers on its six
     // neighbour cells (hp 1, dmg 1, movement 2, range 3). Every red unit stands exactly 4 hexes from the nearest
     // archer, so a group that walks in alone is shot down by the whole ring: both groups must close in in the same
     // turn and then hit every archer they can reach together, the south noobs taking the west of the ring.
@@ -302,7 +302,7 @@ function createTutorial21Map() {
             units: [[3, 3], [3, 4], [4, 3], [4, 5], [5, 3], [5, 4]].map(([x, y]) => ({x, y, type: EmberArcher}))
         }
     )
-    map.portals = [{x: 4, y: 4, category: 'ranged'}]
+    map.portals = [{x: 4, y: 4, category: 'ember'}]
     map.testName = 'tutorial 21'
     return map
 }
@@ -445,7 +445,7 @@ function createTutorial5Map() {
     // column x = 4, with two gates (4,3) and (4,5) the KOHb sortie through. Red starts with 2 KOHb, the town's
     // noob, a barrack (0,4) behind the town, bastions (1,3) and (1,5) beside it and 77 gold: with the first
     // turn's income that is 119, exactly 2 more KOHb. The map is 9 wide: 8 ember archers, a bulwark and two
-    // Bombards crowd the field x 5..7 right in front of the walls, and two ranged portals, a heavy one and a
+    // Bombards crowd the field x 5..7 right in front of the walls, and two ember archer portals, a heavy one and a
     // siege one on the last column x = 8 send more every 4 rounds. The Bombards (building damage only) breach
     // the walls within a few rounds, so merely waiting behind them loses, and so does attacking at once.
     // Training KOHb every round while holding until round 4 (the KOHb only pick off the ember archers they
@@ -520,8 +520,8 @@ function createTutorial5Map() {
         }
     )
     map.portals = [
-        {x: 8, y: 2, category: 'ranged'},
-        {x: 8, y: 4, category: 'ranged'},
+        {x: 8, y: 2, category: 'ember'},
+        {x: 8, y: 4, category: 'ember'},
         {x: 8, y: 7, category: 'heavy'},
         {x: 8, y: 5, category: 'siege'}
     ]
@@ -611,11 +611,11 @@ function createTutorial6Map() {
         {x: 10, y: 2, category: 'heavy'},
         {x: 11, y: 2, category: 'heavy'},
         {x: 12, y: 2, category: 'mage'},
-        {x: 12, y: 5, category: 'melee'},
+        {x: 12, y: 5, category: 'brute'},
         {x: 11, y: 6, category: 'mage'},
         {x: 12, y: 6, category: 'heavy'},
         {x: 10, y: 6, category: 'siege'},
-        {x: 9, y: 2, category: 'melee'},
+        {x: 9, y: 2, category: 'brute'},
         {x: 7, y: 7, category: 'chaos'},
         {x: 13, y: 2, category: 'mage'},
         {x: 13, y: 6, category: 'mage'},

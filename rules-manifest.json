@@ -1,7 +1,7 @@
 {
   "format": 1,
   "algorithm": "sha256(path NUL bytes NUL ...)",
-  "rulesVersion": "9de2565625a28130c39f4040aaa664da6377c24a05a742cac52bce513c8d79da",
+  "rulesVersion": "561cb49e973b7498ca245ba906ee04ea21e8b55b073f04e380fc1dd65563beb9",
   "scripts": [
     {
       "path": "options/assert.js",
@@ -35,8 +35,8 @@
     },
     {
       "path": "options/tutorials.js",
-      "sha256": "8ee9be9636ef815debed32285281cd16f0f9530145a6d05dadd12172049899d2",
-      "bytes": 61274
+      "sha256": "692323ad09ff14609887da0797b0d4ba2932eb7194400e2b0b297b677b8e8cbc",
+      "bytes": 61278
     },
     {
       "path": "options/tutorialProgress.js",
@@ -100,8 +100,8 @@
     },
     {
       "path": "ai/coop-map-scaling.js",
-      "sha256": "32576a5d3588ae55ef93ec754b216187b31a29969df3492a6c1da6ab37b82c00",
-      "bytes": 7644
+      "sha256": "b2f740d044780af52700fe5b171c6ce4b3e52ba4620fc9ad42ec67e99f9f9f77",
+      "bytes": 7824
     },
     {
       "path": "ai/coop-hex-geometry.js",

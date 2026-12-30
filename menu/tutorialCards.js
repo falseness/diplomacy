@@ -80,7 +80,7 @@ class TutorialCardsTree {
         'tutorial-3': {asset: 'wall', fit: 'low'},
         'tutorial-18': {asset: 'farm'},
         'tutorial-20': {shape: 'suburb'},
-        'tutorial-21': {asset: 'demonPortalRanged'},
+        'tutorial-21': {asset: 'demonPortalEmber'},
         'tutorial-23': {asset: 'hexcaster', fit: 'unit'},
         'tutorial-19': {asset: 'KOHb', fit: 'unit'},
         'tutorial-2': {asset: 'barrack'},

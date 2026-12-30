@@ -31,9 +31,10 @@ const COOP_EXTRA_HEAVY_PORTALS = 2
 // Hand-made tutorial co-op maps (GameMap coop {tutorial:true}) list their own portals and use a
 // fixed spawn table instead of the generated schedule: from round 4, every 4 rounds, each free
 // portal spawns its type; a chaos portal follows the game's chaos schedule (getCoopScheduledDemonType,
-// ai/wave-config.js: a demonLord every 4 rounds from round 28).
+// ai/wave-config.js: a demonLord every 4 rounds from round 28). The tutorial maps use brute and ember portals; melee
+// and ranged keep their types for tutorial games saved before those categories existed.
 const COOP_TUTORIAL_PORTAL_TYPES = Object.freeze({melee: 'brute', mage: 'hexcaster', siege: 'bombard',
-    ranged: 'emberArcher', heavy: 'bulwark', chaos: 'demonLord'})
+    ranged: 'emberArcher', heavy: 'bulwark', chaos: 'demonLord', brute: 'brute', ember: 'emberArcher'})
 const COOP_TUTORIAL_WAVE_INTERVAL = 4
 
 function coopWaveRules() {
