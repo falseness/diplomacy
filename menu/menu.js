@@ -152,7 +152,7 @@ class OtherSettingsTree {
     // The rows and the back button below them are scaled to fit between the logo and the screen bottom.
     LABELS = ['always display hp bar', 'always display moves bar', 'move camera to undo target',
         'use polished sprites', 'autoscout (online fog)', 'atmospheric visuals', 'animations', "replay others' moves",
-        'GPU renderer (trial)']
+        'GPU renderer']
     // At the current WIDTH x HEIGHT; layout() reads them (TASK-1484: again on a screen resize).
     get BACK_HEIGHT() {
         return HEIGHT * 0.1

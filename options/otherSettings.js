@@ -19,18 +19,18 @@ class Settings {
         // contents of every cell one action can reveal at turn start; off -> every reveal waits for its ack. Sent
         // with game:open (OnlineSession.openGame).
         this.autoscout = true
-        // TASK-1749 (GPU renderer trial): a PixiJS WebGL canvas under the main canvas following the camera
-        // (render/gpuRenderer.js); off by default, off -> no WebGL canvas at all.
-        this.gpuRenderer = false
+        // The board drawn with WebGL (render/gpuRenderer.js), on by default since TASK-1766; off, or no hardware WebGL
+        // (gpuRenderer.unsupported) -> Canvas 2D.
+        this.gpuRenderer = true
     }
     // Returns true when the stored dict was migrated (and should be saved once).
     fromJSON(dict) {
         if (!dict) // no settings in local storage
             return false
-        // Version 1 turned both bars on for everyone once; a later uncheck is kept.
-        const migrate = !(dict.settingsVersion >= Settings.VERSION)
-        this.alwaysDisplayHPBar = migrate || dict.alwaysDisplayHPBar !== false
-        this.alwaysDisplayMovesBar = migrate || dict.alwaysDisplayMovesBar !== false
+        // Version 1 turned both bars on for everyone once, version 2 the GPU renderer; a later uncheck is kept.
+        const before = version => !(dict.settingsVersion >= version)
+        this.alwaysDisplayHPBar = before(1) || dict.alwaysDisplayHPBar !== false
+        this.alwaysDisplayMovesBar = before(1) || dict.alwaysDisplayMovesBar !== false
         this.moveCameraToUndoTarget = dict.moveCameraToUndoTarget
         this.usePolishedSprites = dict.usePolishedSprites !== false
         this.atmosphericVisuals = dict.atmosphericVisuals !== false
@@ -40,8 +40,8 @@ class Settings {
         this.replayOthers = dict.replayOthers !== false
         this.showReplays = dict.showReplays === true
         this.autoscout = dict.autoscout !== false
-        this.gpuRenderer = dict.gpuRenderer === true
-        return migrate
+        this.gpuRenderer = before(2) || dict.gpuRenderer !== false
+        return before(Settings.VERSION)
     }
     toJSON() {
         return {
@@ -61,7 +61,7 @@ class Settings {
         }
     }
 }
-Settings.VERSION = 1
+Settings.VERSION = 2
 let otherSettings = new Settings()
 
 // TASK-1523: the Settings menu's 'animations' and "replay others' moves" rows (menu.js OtherSettingsTree) and the

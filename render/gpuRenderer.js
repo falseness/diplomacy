@@ -1,11 +1,12 @@
 'use strict'
-// TASK-1749 (GPU renderer trial 1/5): a PixiJS (pixi.js@7.4.2, index.html) WebGL canvas under the main canvas, behind
-// otherSettings.gpuRenderer (default off). Its world container follows the camera: scale canvas.scale, position
+// TASK-1749: a PixiJS (pixi.js@7.4.2, index.html) WebGL canvas under the main canvas, behind
+// otherSettings.gpuRenderer (default on: TASK-1766). Its world container follows the camera: scale canvas.scale, position
 // -canvas.offset * canvas.scale, the transform restoreCameraTransform (render/loadassets.js) gives the main context,
 // so a world point lands on the same device pixel on both canvases. The canvas has the main canvas's backing store
 // size (WIDTH x HEIGHT device pixels) and CSS box. gameLoop (options/gamestart.js) calls frame() after drawAll.
-// A lost WebGL context (webglcontextlost) leaves the game on Canvas 2D, which draws every frame on this trial anyway,
-// until webglcontextrestored; no Pixi (the script failed or a test stubbed it) or no WebGL: Canvas 2D only.
+// Canvas 2D draws the board instead for the rest of the page (failed, failure: why) with no Pixi (the script failed or a
+// test stubbed it), no WebGL, a software WebGL (unsupported; ?gpu=force takes it), an error or a lost WebGL context (also
+// once it is restored: the picture on a restored context was wrong, artifacts/TASK-1764/data/lifecycle.json).
 // Off: no canvas, no WebGL context, nothing drawn; turning it off hides the canvas.
 const gpuRenderer = {
     canvas: null,
@@ -17,13 +18,23 @@ const gpuRenderer = {
     lost: false,
     failed: false,
     failure: '',
-    // Frames rendered on the GPU canvas, frames skipped with the context lost, context losses and restores.
+    // Frames rendered on the GPU canvas, context losses and restores.
     frames: 0,
-    lostFrames: 0,
     lostCount: 0,
     restoredCount: 0,
     available() {
         return typeof PIXI !== 'undefined' && !!PIXI && typeof PIXI.Application === 'function'
+    },
+    // TASK-1766: why this browser's WebGL is not used ('' when it is): none, or one drawn by the CPU (slower than Canvas 2D),
+    // unless the page's address has ?gpu=force. Read from a context of its own, given back at once.
+    SOFTWARE: /swiftshader|llvmpipe|softpipe|software|basic render/i,
+    unsupported() {
+        const probe = document.createElement('canvas'), gl = probe.getContext('webgl2') || probe.getContext('webgl')
+        if (!gl) return 'no WebGL'
+        const info = this.rendererInfo(gl), free = gl.getExtension('WEBGL_lose_context')
+        if (free) free.loseContext()
+        const forced = new URLSearchParams(location.search).get('gpu') === 'force'
+        return !forced && this.SOFTWARE.test(info.unmasked || info.renderer) ? 'software' : ''
     },
     // The GPU canvas draws this frame: the setting on, Pixi up, the context there.
     active() {
@@ -35,11 +46,13 @@ const gpuRenderer = {
         this.hide()
         return false
     },
-    // Makes the canvas and the Pixi application once; false when there is none (no Pixi, no WebGL).
+    // Makes the canvas and the Pixi application once; false when there is none (no Pixi, no hardware WebGL) or it failed.
     ensure() {
-        if (this.app) return true
         if (this.failed) return false
+        if (this.app) return true
         if (!this.available()) return this.fail('PixiJS not loaded')
+        const unsupported = this.unsupported()
+        if (unsupported) return this.fail(unsupported)
         const view = document.createElement('canvas')
         view.id = 'gpuCanvas'
         // Under the main canvas (z-index 0), never the target of input.
@@ -77,7 +90,7 @@ const gpuRenderer = {
     contextLost() {
         this.lost = true
         this.lostCount++
-        this.hide()
+        this.fail('context lost')
     },
     contextRestored() {
         this.lost = false
@@ -107,7 +120,7 @@ const gpuRenderer = {
             for (const m of this.markers.children) m.scale.set(1 / s, 1 / s)
     },
     // One frame: nothing with the setting off (the canvas hidden); else the canvas sized, the camera followed and the
-    // stage rendered, unless the context is lost (the frame is the Canvas 2D one alone).
+    // stage rendered, unless there is no GPU canvas or it failed (ensure: the frame is the Canvas 2D one alone).
     frame() {
         // TASK-1752: a recording no render takes is dropped (its frame was drawn by Canvas 2D or not shown).
         const closeRecording = () => { if (this.recorder) this.recorder.open = false }
@@ -120,11 +133,6 @@ const gpuRenderer = {
             return false
         }
         if (!this.ensure()) return closeRecording(), false
-        if (this.lost) {
-            closeRecording()
-            this.lostFrames++
-            return false
-        }
         // TASK-1753: a held frame (drawAll drew nothing: holdFrame) renders nothing either, the GPU canvas showing the picture of
         // the last drawn frame under the main canvas's overlays of that frame (a render would draw the ground at this frame's
         // camera under them); not when the setting was just turned on (nothing drawn on it yet).
@@ -2613,9 +2621,8 @@ const gpuRenderer = {
             vec3 v = uMode < 0.5 ? texture2D(uLightMap, uv).rgb : texture2D(uLightGain, uv).rgb;
             gl_FragColor = vec4(v * c, c);
         }`,
-    // The WebGL renderer string (WEBGL_debug_renderer_info when there), for evidence.
-    rendererInfo() {
-        const gl = this.app && this.app.renderer && this.app.renderer.gl
+    // The WebGL renderer strings (WEBGL_debug_renderer_info when there) of a context, the GPU canvas's by default.
+    rendererInfo(gl = this.app && this.app.renderer && this.app.renderer.gl) {
         if (!gl) return null
         const dbg = gl.getExtension('WEBGL_debug_renderer_info')
         return {
