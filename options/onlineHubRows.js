@@ -68,9 +68,15 @@ function hubRowText(row) {
     }
 }
 
-function hubGameRow(game) {
+const hubNow = () => typeof performance != 'undefined' ? performance.now() : Date.now()
+
+// clock is the seat's {remainingMs, running} as of clockAt (hubNow() when the ack arrived), or null. urgent: your turn
+// is on a clock that keeps running while you are away, so not in an 'away pause' game.
+function hubGameRow(game, clockAt = hubNow()) {
+    const clock = game.clock ?? null, yourTurn = !!game.yourTurn
     return {kind: 'game', id: game.gameID, ...hubSettingsFields(game.settings), round: game.round,
-        players: hubPlayers(game.settings, game.players), yourTurn: !!game.yourTurn}
+        players: hubPlayers(game.settings, game.players), yourTurn,
+        urgent: yourTurn && game.settings?.asyncMoves !== true && !!clock, clock, clockAt: clock && clockAt}
 }
 
 function hubFinishedRow(game) {
@@ -84,11 +90,15 @@ function hubLobbyRow(lobby, kind = 'lobby') {
         seats: {filled: lobby.members.length, capacity: lobby.capacity}, host: lobby.host.nickname}
 }
 
+// The heading of your games; ' · N urgent' follows it when N games are urgent.
+const HUB_GAMES_HEADER = 'your games'
+
 const withText = row => ({...row, text: hubRowText(row)})
 
 // The 'return to my lobby' row (when the ack has myLobbyId; after a reload my lobby is reachable only from it),
-// your games (in the ack's newest-first order), the finished games (game:myFinished, newest first), then the open lobbies.
-function buildHubRows(list, finishedGames = []) {
+// your games (the urgent ones first, least time left first, then the others in the ack's newest-first order), the
+// finished games (game:myFinished, newest first), then the open lobbies. clockAt: when the ack arrived.
+function buildHubRows(list, finishedGames = [], clockAt = hubNow()) {
     const myGames = list?.myGames || [], lobbies = list?.lobbies || [], finished = finishedGames || []
     const rows = []
     const myLobbyId = list?.myLobbyId || null
@@ -98,9 +108,11 @@ function buildHubRows(list, finishedGames = []) {
     }
     const header = text => rows.push({kind: 'header', id: null, text})
     const empty = text => rows.push({kind: 'empty', id: null, text})
-    header('your games')
+    const gameRows = myGames.map(game => hubGameRow(game, clockAt))
+    const urgent = gameRows.filter(row => row.urgent).sort((a, b) => a.clock.remainingMs - b.clock.remainingMs)
+    header(HUB_GAMES_HEADER + (urgent.length ? ` · ${urgent.length} urgent` : ''))
     if (!myGames.length) empty('no games')
-    for (const game of myGames) rows.push(hubGameRow(game))
+    rows.push(...urgent, ...gameRows.filter(row => !row.urgent))
     header('finished')
     if (!finished.length) empty('no finished games')
     for (const game of finished) rows.push(hubFinishedRow(game))
@@ -158,8 +170,8 @@ class HubScrollModel {
 // The 'your games' and 'lobbies' headings become the panel headings.
 function hubPanelRows(rows) {
     const myLobby = rows.find(row => row.kind === 'myLobby') || null
-    const heading = text => rows.findIndex(row => row.kind === 'header' && row.text === text)
-    const games = heading('your games'), lobbies = heading('lobbies')
+    const heading = matches => rows.findIndex(row => row.kind === 'header' && matches(row.text))
+    const games = heading(text => text.startsWith(HUB_GAMES_HEADER)), lobbies = heading(text => text === 'lobbies')
     if (games < 0 || lobbies < games) return {myLobby, games: [], lobbies: []}
     return {myLobby, games: rows.slice(games + 1, lobbies), lobbies: rows.slice(lobbies + 1)}
 }
@@ -257,16 +269,17 @@ class HubListFeed {
         const list = this.session.request('lobby:list', {})
         const finished = this.session.myFinishedGames ? this.session.myFinishedGames()
             : this.session.request('game:myFinished', {})
-        let listAck = null
+        let listAck = null, listAt
         finished.then(ack => {
             if (!current() || !ack?.ok || JSON.stringify(ack.games) === JSON.stringify(this.finished)) return
             this.finished = ack.games
-            if (listAck) this.onRows(buildHubRows(listAck, this.finished), listAck)
+            if (listAck) this.onRows(buildHubRows(listAck, this.finished, listAt), listAck)
         }, () => {})
         const ack = await list
         if (!current() || !ack.ok) return null
         listAck = ack
-        const rows = buildHubRows(ack, this.finished)
+        listAt = hubNow()
+        const rows = buildHubRows(ack, this.finished, listAt)
         this.onRows(rows, ack)
         return rows
     }
