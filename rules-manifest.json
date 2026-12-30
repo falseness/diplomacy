@@ -1,7 +1,7 @@
 {
   "format": 1,
   "algorithm": "sha256(path NUL bytes NUL ...)",
-  "rulesVersion": "a03eabed3e6b095cfa363b042784d3dc4ff9579da5df2b6b1a8430f2b5a3e427",
+  "rulesVersion": "9de2565625a28130c39f4040aaa664da6377c24a05a742cac52bce513c8d79da",
   "scripts": [
     {
       "path": "options/assert.js",
@@ -490,8 +490,8 @@
     },
     {
       "path": "sprites/entities/buildings/demonPortal.js",
-      "sha256": "ac70a8fcd91a16799efb145572daaab53dc3b710bf6c7c0e1ef9a590f292c8cb",
-      "bytes": 6616
+      "sha256": "a8d7ff503f667fde5520564fb0a2065e8c8e713c3476eaef67b01754f499963d",
+      "bytes": 6978
     },
     {
       "path": "ai/wave-placement.js",

@@ -51,6 +51,12 @@ class DemonPortal extends Building {
         }
         return name
     }
+    // The panel's title: what the portal spawns. Categories without a label here show their own key ('Siege portal').
+    static LABELS = Object.freeze({melee: 'Swarm', ranged: 'Spitter', brute: 'Brute', ember: 'Ember Archer'})
+    get displayName() {
+        const category = this.category
+        return (DemonPortal.LABELS[category] ?? category[0].toUpperCase() + category.slice(1)) + ' portal'
+    }
     // Next scheduled wave production from the same pure lookup spawning uses
     // (ai/wave-config.js). It depends only on category and completed rounds, so
     // a blocked portal shows its next attempt and never a queued backlog. A
@@ -69,9 +75,8 @@ class DemonPortal extends Building {
     }
     get info() {
         const result = super.info
-        result.displayName = 'demon portal'
+        result.displayName = this.displayName
         result.image = this.imageName
-        result.info.category = this.category
         const next = this.nextProduction
         if (next) {
             addProductionPreviewInfo(result.info, DEMON_TYPES[next.type].name, next.roundsRemaining)
