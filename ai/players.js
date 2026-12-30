@@ -216,12 +216,20 @@ function shouldAiEconomyModelHoldTown(player, unit, playerIndex, distanceFn) {
     return false
 }
 
+// Playable cells only: a hexagonal map is stored in a square array whose corners are map edge cells.
 function getCurrentGridCellCount() {
-    if (typeof grid == 'undefined' || !grid.arr ||
-            !grid.arr.length || !grid.arr[0]) {
+    if (typeof grid == 'undefined' || !grid.arr) {
         return 0
     }
-    return grid.arr.length * grid.arr[0].length
+    let count = 0
+    for (let column of grid.arr) {
+        for (let cell of column) {
+            if (!cell.building?.isMapEdge) {
+                ++count
+            }
+        }
+    }
+    return count
 }
 
 function isCurrentGridLargeForSimpleEconomy() {
