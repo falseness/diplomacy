@@ -493,6 +493,10 @@ class SpriteCache {
         // TASK-1626: a bounds context (Grid's ReachMeter) takes the shape's bounds as its box (nothing is drawn).
         if (ctx.reachShape && shape && !shape.dead)
             return ctx.reachShape(shape, x, y)
+        // TASK-1763: the GPU renderer's recording context bakes the shape once per look, in world space at a fixed scale
+        // (gpuRenderer.bakeShape: one texture per look, uploaded once, whatever the camera); false: drawn directly.
+        if (ctx.bakeShape && shape && !shape.dead)
+            return ctx.bakeShape(shape, x, y, owner)
         if (!SpriteCache.enabled || typeof mainCanvas === 'undefined' || ctx.canvas !== mainCanvas || !shape || shape.dead)
             return false
         if (ctx.globalAlpha !== 1 || ctx.globalCompositeOperation !== 'source-over' || ctx.filter !== 'none' ||

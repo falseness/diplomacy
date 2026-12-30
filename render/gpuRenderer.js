@@ -1192,12 +1192,289 @@ const gpuRenderer = {
             if (!(sw > 0 && sh > 0) || !dw || !dh) return
             self.flushVector(rec)
             const m = real.getTransform(), ax = dw / sw, ay = dh / sh
-            rec.ops.push({source: image, sx, sy, sw, sh, volatile: rec.volatile, alpha: real.globalAlpha, blend,
+            rec.ops.push({source: image, sx, sy, sw, sh, volatile: rec.volatile, alpha: real.globalAlpha, blend, baked: !!image.__gpuBaked,
                 m: [m.a * ax, m.b * ax, m.c * ay, m.d * ay, m.a * dx + m.c * dy + m.e, m.b * dx + m.d * dy + m.f]})
         }
+        // TASK-1763: SpriteCache's shapes (bars, outlined texts) drawn from their baked look (bakeShape), not at the camera.
+        context.bakeShape = (shape, x, y, owner) => self.bakeShape(rec, shape, x, y, owner)
         rec.context = context
         return rec
     },
+    // TASK-1763 (GPU renderer: BAKED LOOKS). A retained cell's bar of plain boxes is drawn by the bar shader (barOp: no texture).
+    // Any other SpriteCache shape an entity pass draws into the recorder (a live part's bar, an outlined text, a bar barOp
+    // declines) is drawn from one canvas per look (the shape's key, the
+    // context's line join / cap / miter limit when it strokes, the bake scale), painted once by the owner (paintSprite) at
+    // BAKE_FACTOR times the device scale of the camera's closest zoom (mapBorder.scale.max), and drawn as an image op of the
+    // shape's world box: a sprite of a mipmapped texture uploaded once (entityTexture), scaled by the camera as the bodies are.
+    // Before (TASK-1752..1762) a bar was a SpriteCache sprite made at the camera's scale and sub-pixel phase (a new canvas, so
+    // a new upload, per camera at rest; its record re-made then: retainedStale), or, a sprite not built yet, drawn as vector
+    // calls into the scratch canvas and copied out into a raster uploaded with the record (or each frame, a live part's raster
+    // slot). A baked look's op is not camera-dependent (op.baked: its record is not made again at rest for it).
+    // Falls back to the direct drawing (false) under a state SpriteCache would not draw a sprite in (a composite other than
+    // source-over, a filter, a shadow, a line dash, a rotated or mirrored transform) or a look too large to bake.
+    BAKE_FACTOR: 2,
+    BAKE_MAX_SIDE: 2048,
+    BAKE_MAX: 4096,
+    bakes: new Map(),
+    bakeWork: {bakes: 0, hits: 0, fallbacks: 0, evicted: 0, bars: 0},
+    // The bake scale: device pixels per world unit at the closest zoom, times BAKE_FACTOR (t: the context's transform).
+    bakeScale(t) {
+        const s = typeof canvas !== 'undefined' && canvas && canvas.scale > 0 ? canvas.scale : 0
+        const max = typeof mapBorder !== 'undefined' && mapBorder && mapBorder.scale && mapBorder.scale.max > 0 ? mapBorder.scale.max : 1
+        // (rounded: t.a / canvas.scale differs in its last bits from frame to frame, and a new scale is a new look)
+        const unit = s ? t.a / s : t.a
+        return Math.round(this.BAKE_FACTOR * unit * max * 1024) / 1024
+    },
+    bakeShape(rec, shape, x, y, owner) {
+        const real = rec.real, W = this.bakeWork
+        const shadow = real.shadowColor && !/^rgba\([^)]*,\s*0\)$/.test(real.shadowColor) && (real.shadowBlur || real.shadowOffsetX || real.shadowOffsetY)
+        let lines = ''
+        if (shape.stroke) {
+            if (real.getLineDash().length !== 0) return ++W.fallbacks, false
+            lines = real.lineJoin + '|' + real.lineCap + '|' + real.miterLimit
+        }
+        const t = real.getTransform()
+        if (real.globalCompositeOperation !== 'source-over' || real.filter && real.filter !== 'none' || shadow || t.b !== 0 || t.c !== 0 ||
+                !(t.a > 0) || !(t.d > 0) || shape.text && (real.letterSpacing !== undefined && real.letterSpacing !== '0px' ||
+                real.wordSpacing !== undefined && real.wordSpacing !== '0px') || !Number.isFinite(x) || !Number.isFinite(y))
+            return ++W.fallbacks, false
+        // A retained cell's bar of plain boxes: drawn by the bar shader at every camera (barOp), no texture.
+        if (rec.own && this.barOp(rec, owner, t)) return ++W.bars, true
+        const S = this.bakeScale(t)
+        if (!(S > 0 && Number.isFinite(S))) return ++W.fallbacks, false
+        const key = shape.key + '#' + lines + '#' + S
+        let bake = this.bakes.get(key)
+        if (bake) {
+            // (most recently drawn last: the oldest are dropped first)
+            this.bakes.delete(key)
+            this.bakes.set(key, bake)
+            ++W.hits
+        }
+        else {
+            bake = this.makeBake(shape, S, real, owner)
+            if (!bake) return ++W.fallbacks, false
+            if (this.bakes.size >= this.BAKE_MAX) {
+                this.bakes.delete(this.bakes.keys().next().value)
+                ++W.evicted
+            }
+            this.bakes.set(key, bake)
+            ++W.bakes
+        }
+        rec.context.drawImage(bake.canvas, x - bake.ox / S, y - bake.oy / S, bake.canvas.width / S, bake.canvas.height / S)
+        return true
+    },
+    // The look's canvas: the owner's shape painted at scale S, its anchor at (ox, oy), as SpriteCache.build paints a sprite.
+    makeBake(shape, S, real, owner) {
+        if (typeof document === 'undefined') return null
+        const b = shape.bounds, pad = shape.halfStroke * (real.lineJoin === 'miter' ? Math.max(1, real.miterLimit) : 1)
+        const ox = Math.ceil(-S * (b.x0 - pad)) + 2, oy = Math.ceil(-S * (b.y0 - pad)) + 2
+        const w = ox + Math.ceil(S * (b.x1 + pad)) + 3, h = oy + Math.ceil(S * (b.y1 + pad)) + 3
+        if (!(w > 0 && h > 0 && w <= this.BAKE_MAX_SIDE && h <= this.BAKE_MAX_SIDE)) return null
+        const canvas = document.createElement('canvas')
+        canvas.width = w
+        canvas.height = h
+        canvas.__gpuBaked = true
+        const g = canvas.getContext('2d'), anchor = owner.spriteAnchor()
+        g.lineJoin = real.lineJoin
+        g.lineCap = real.lineCap
+        g.miterLimit = real.miterLimit
+        g.setTransform(S, 0, 0, S, ox - S * anchor.x, oy - S * anchor.y)
+        owner.paintSprite(g)
+        return {canvas, ox, oy}
+    },
+    // TASK-1763: A RETAINED BAR OF PLAIN BOXES (a HealthBar or Bar whose rects are square-cornered and unlit:
+    // Rect.draw's fill of the box, then its stroke, round joins and caps, as the main context's lines are: draw.js) recorded as
+    // one op of its boxes (world coordinates, colours) and drawn by BAR_FRAGMENT at the camera of each frame, each pixel's cover
+    // as Chromium's software Canvas 2D (Skia) rasterizes Rect.draw's path: the fill's exact area; the stroke, when wider than a
+    // device pixel, sampled on 4 sub-scanlines a pixel with each one's exact x cover (Skia's supersampled path scan), else as
+    // a hairline whose alpha is its width (Skia draws such thin AA strokes so); the stroke composited over the fill. The bar
+    // shows the pixels Canvas 2D draws it with at any scale and sub-pixel phase (but in the round corners), with no texture and
+    // no record made again when the camera moves. A pending box's heart (two cubics clipped to the box) is filled by the
+    // shader too (heartCover). false: not such a bar (rounded corners, other lines, an alpha): baked (bakeShape).
+    barOp(rec, owner, t) {
+        const real = rec.real, rects = owner && owner.rects
+        if (!Array.isArray(rects) || !rects.length || real.globalAlpha !== 1 || real.lineJoin !== 'round' || real.lineCap !== 'round') return false
+        const boxes = [], mark = owner.pendingMarkColor ? this.barColor(owner.pendingMarkColor) : null
+        for (const r of rects) {
+            const c = r.cornerRadius
+            if (r.light || c && (c[0] || c[1] || c[2] || c[3])) return false
+            if (r.pending && (typeof owner.drawPendingMark !== 'function' || !mark || !(r.strokeWidth > 0))) return false
+            const x0 = r.x, y0 = r.y, x1 = r.x + r.width, y1 = r.y + r.height, sw = r.strokeWidth || 0
+            if (![x0, y0, x1, y1, sw].every(Number.isFinite) || !(x1 >= x0 && y1 >= y0)) return false
+            const fill = r.color ? this.barColor(r.color) : null, stroke = sw > 0 ? this.barColor(r.strokeColor) : null
+            if (r.color && !fill || sw > 0 && !stroke) return false
+            boxes.push({x0, y0, x1, y1, h: sw / 2, fill, stroke, mark: r.pending ? mark : null})
+        }
+        this.flushVector(rec)
+        rec.ops.push({bar: boxes, volatile: false, m: [t.a, t.b, t.c, t.d, t.e, t.f]})
+        return true
+    },
+    barColors: new Map(),
+    // A CSS colour (named ones too: the context parses it) as [r, g, b, a] (0..1), null when not parsed.
+    barColor(css) {
+        let v = this.barColors.get(css)
+        if (v !== undefined) return v
+        const g = this.barColorContext || (this.barColorContext = document.createElement('canvas').getContext('2d'))
+        g.fillStyle = '#000000'
+        g.fillStyle = css
+        const s = String(g.fillStyle)
+        let m
+        if ((m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(s))) v = [parseInt(m[1], 16) / 255, parseInt(m[2], 16) / 255, parseInt(m[3], 16) / 255, 1]
+        else if ((m = /^rgba?\(([^)]*)\)$/.exec(s))) {
+            const p = m[1].split(',').map(Number)
+            v = p.length >= 3 && p.every(Number.isFinite) ? [p[0] / 255, p[1] / 255, p[2] / 255, p.length > 3 ? p[3] : 1] : null
+        }
+        else v = null
+        this.barColors.set(css, v)
+        return v
+    },
+    // The mesh of a bar op: a quad per box (the box grown by its half line width, and by 1.5 device pixels in the vertex
+    // shader), each vertex carrying the box, the half width and the colours; its transform the op's (the caller's).
+    barMesh(op) {
+        const n = op.bar.length, rect = new Float32Array(n * 16), half = new Float32Array(n * 4), corner = new Float32Array(n * 8),
+            fill = new Float32Array(n * 16), stroke = new Float32Array(n * 16), mark = new Float32Array(n * 16), index = new Uint16Array(n * 6)
+        op.bar.forEach((b, k) => {
+            for (let v = 0; v < 4; ++v) {
+                rect.set([b.x0, b.y0, b.x1, b.y1], (k * 4 + v) * 4)
+                half[k * 4 + v] = b.h
+                corner.set([v === 1 || v === 2 ? 1 : 0, v >= 2 ? 1 : 0], (k * 4 + v) * 2)
+                fill.set(b.fill || [0, 0, 0, 0], (k * 4 + v) * 4)
+                stroke.set(b.stroke || [0, 0, 0, 0], (k * 4 + v) * 4)
+                mark.set(b.mark || [0, 0, 0, 0], (k * 4 + v) * 4)
+            }
+            index.set([0, 1, 2, 0, 2, 3].map(i => k * 4 + i), k * 6)
+        })
+        const geometry = new PIXI.Geometry().addAttribute('aRect', rect, 4).addAttribute('aHalf', half, 1).addAttribute('aCorner', corner, 2)
+            .addAttribute('aFill', fill, 4).addAttribute('aStroke', stroke, 4).addAttribute('aMark', mark, 4).addIndex(index)
+        const shader = this.barShader || (this.barShader = PIXI.Shader.from(this.BAR_VERTEX, this.BAR_FRAGMENT, {}))
+        const mesh = new PIXI.Mesh(geometry, shader)
+        mesh.blendMode = PIXI.BLEND_MODES.NORMAL
+        return mesh
+    },
+    BAR_VERTEX: `
+        precision highp float;
+        attribute vec4 aRect;
+        attribute float aHalf;
+        attribute vec2 aCorner;
+        attribute vec4 aFill;
+        attribute vec4 aStroke;
+        attribute vec4 aMark;
+        uniform mat3 projectionMatrix;
+        uniform mat3 translationMatrix;
+        varying vec2 vDev;
+        varying vec4 vRect;
+        varying float vHalf;
+        varying vec4 vFill;
+        varying vec4 vStroke;
+        varying vec4 vMark;
+        void main() {
+            vec2 p0 = (translationMatrix * vec3(aRect.xy, 1.0)).xy, p1 = (translationMatrix * vec3(aRect.zw, 1.0)).xy;
+            float k = translationMatrix[0][0];
+            vRect = vec4(min(p0, p1), max(p0, p1));
+            vHalf = aHalf * abs(k);
+            vec2 grow = vec2(vHalf + 1.5);
+            vDev = mix(vRect.xy - grow, vRect.zw + grow, aCorner);
+            vFill = aFill;
+            vStroke = aStroke;
+            vMark = aMark;
+            gl_Position = vec4((projectionMatrix * vec3(vDev, 1.0)).xy, 0.0, 1.0);
+        }`,
+    BAR_FRAGMENT: `
+        precision highp float;
+        varying vec2 vDev;
+        varying vec4 vRect;
+        varying float vHalf;
+        varying vec4 vFill;
+        varying vec4 vStroke;
+        varying vec4 vMark;
+        float span(float a0, float a1, float p) { return clamp(min(a1, p + 0.5) - max(a0, p - 0.5), 0.0, 1.0); }
+        float box(vec4 r, vec2 p) { return r.z > r.x && r.w > r.y ? span(r.x, r.z, p.x) * span(r.y, r.w, p.y) : 0.0; }
+        // The stroke's cover as Skia's supersampled path scan gives it: 4 sub-scanlines a pixel (at their centres), on each the
+        // exact x cover of the stroke's span there (the box grown by h, its corners round, less the box shrunk by h).
+        float strokeCover(vec4 r, float h, vec2 p) {
+            float c = 0.0;
+            for (int k = 0; k < 4; ++k) {
+                float y = p.y - 0.5 + (float(k) + 0.5) * 0.25;
+                if (y < r.y - h || y > r.w + h) continue;
+                float e = h;
+                if (y < r.y) e = sqrt(max(0.0, h * h - (r.y - y) * (r.y - y)));
+                else if (y > r.w) e = sqrt(max(0.0, h * h - (y - r.w) * (y - r.w)));
+                float cov = span(r.x - e, r.z + e, p.x);
+                if (y > r.y + h && y < r.w - h && r.z - h > r.x + h) cov -= span(r.x + h, r.z - h, p.x);
+                c += max(cov, 0.0) * 0.25;
+            }
+            return c;
+        }
+        // A stroke no wider than a device pixel (w), as Skia draws it: a hairline whose alpha is w (8 bits), each side of the box
+        // a line one pixel wide (the two rows / columns about it at a tent's weights, its ends' pixels at their exact cover),
+        // blended over each other. Round caps push the open path's two end points out by pi/8 (Skia's extend_pts): its start
+        // along the top side, its end along the last segment, Rect.drawShape's closing arcTo of radius 0 (a zero-length line
+        // at the top left corner, pushed out leftwards): a stub on the top side's row.
+        float tent(float d) { return max(0.0, 1.0 - abs(d)); }
+        float hairCover(vec4 r, float w, vec2 p) {
+            const float E = 0.39269908;
+            w = floor(w * 255.0 + 0.5) / 255.0;
+            float k = 1.0 - min(1.0, tent(p.y - r.y) * span(r.x - E, r.z, p.x)) * w;
+            k *= 1.0 - min(1.0, tent(p.x - r.z) * span(r.y, r.w, p.y)) * w;
+            k *= 1.0 - min(1.0, tent(p.y - r.w) * span(r.x, r.z, p.x)) * w;
+            k *= 1.0 - min(1.0, tent(p.x - r.x) * span(r.y, r.w, p.y)) * w;
+            k *= 1.0 - min(1.0, tent(p.y - r.y) * span(r.x - E, r.x, p.x)) * w;
+            return 1.0 - k;
+        }
+        // A pending box's heart (HealthBar.drawPendingMark: two cubics, clipped to the box inside its rim), filled as Skia's
+        // supersampled path scan does: 4 sub-scanlines a pixel, on each the exact x cover of the curve's spans (the left cubic
+        // as 32 lines, the right one its mirror), within the clip.
+        vec2 cubic(vec2 a, vec2 b, vec2 c, vec2 d, float t) {
+            float u = 1.0 - t;
+            return u * u * u * a + 3.0 * u * u * t * b + 3.0 * u * t * t * c + t * t * t * d;
+        }
+        float heartCover(vec4 r, float h, vec2 p) {
+            float x = r.x + h, y = r.y + h, w = r.z - r.x - 2.0 * h, hh = r.w - r.y - 2.0 * h;
+            if (w <= 0.0 || hh <= 0.0) return 0.0;
+            float cx = x + w * 0.5, cy = y + hh * 0.5, s = w * 0.86, top = cy - s * 0.3;
+            vec2 a = vec2(cx, cy + s * 0.45), b = vec2(cx - s * 0.6, cy + s * 0.02), c = vec2(cx - s * 0.55, top - s * 0.32), d = vec2(cx, top + s * 0.02);
+            float cov = 0.0;
+            for (int k = 0; k < 4; ++k) {
+                float sy = p.y - 0.5 + (float(k) + 0.5) * 0.25;
+                if (sy < y || sy > y + hh) continue;
+                float x0 = 1e9, x1 = -1e9;
+                int n = 0;
+                vec2 q = a;
+                for (int i = 1; i <= 32; ++i) {
+                    vec2 e = cubic(a, b, c, d, float(i) / 32.0);
+                    if ((q.y <= sy) != (e.y <= sy)) {
+                        float xc = q.x + (sy - q.y) * (e.x - q.x) / (e.y - q.y);
+                        x0 = min(x0, xc);
+                        x1 = max(x1, xc);
+                        ++n;
+                    }
+                    q = e;
+                }
+                if (n == 0) continue;
+                float hi = n == 1 ? cx : x1;
+                cov += 0.25 * (span(max(x0, x), min(hi, x + w), p.x) + span(max(2.0 * cx - hi, x), min(2.0 * cx - x0, x + w), p.x));
+            }
+            return cov;
+        }
+        void main() {
+            // (the pixel's centre: the interpolated device position is off by up to ~0.01 px at these magnitudes, enough to flip
+            // a sub-scanline sample at a knife edge; snapped, it is exact)
+            vec2 p = floor(vDev) + 0.5;
+            vec4 r = vRect;
+            float h = vHalf;
+            float f = box(r, p);
+            float s = 0.0;
+            if (h > 0.0 && vStroke.a > 0.0) s = clamp(2.0 * h <= 1.0 ? hairCover(r, 2.0 * h, p) : strokeCover(r, h, p), 0.0, 1.0);
+            float fa = f * vFill.a, sa = s * vStroke.a;
+            vec3 col = vStroke.rgb * sa + vFill.rgb * fa * (1.0 - sa);
+            float al = sa + fa * (1.0 - sa);
+            if (vMark.a > 0.0) {
+                float ma = clamp(heartCover(r, h, p), 0.0, 1.0) * vMark.a;
+                col = vMark.rgb * ma + col * (1.0 - ma);
+                al = ma + al * (1.0 - ma);
+            }
+            gl_FragColor = vec4(col, al);
+        }`,
     // The scratch canvas's calls since the last sprite: one sprite of their device box, copied out (a raster slot).
     flushVector(rec) {
         if (!rec.vector) return
@@ -1250,12 +1527,13 @@ const gpuRenderer = {
             e = null
         }
         if (!e) {
-            // Bilinear, no mipmaps: as Canvas 2D's drawImage samples (imageSmoothingQuality 'low').
-            const base = new PIXI.BaseTexture(source, {mipmap: PIXI.MIPMAP_MODES.OFF, scaleMode: PIXI.SCALE_MODES.LINEAR})
+            // Bilinear, no mipmaps: as Canvas 2D's drawImage samples (imageSmoothingQuality 'low'). TASK-1763: a baked look
+            // (bakeShape: painted at the closest zoom's scale, drawn smaller at every other) mipmapped.
+            const base = new PIXI.BaseTexture(source, {mipmap: source.__gpuBaked ? PIXI.MIPMAP_MODES.ON : PIXI.MIPMAP_MODES.OFF, scaleMode: PIXI.SCALE_MODES.LINEAR})
             this.entityBases.set(source, e = {base, w, h, version: source.contentVersion, frames: new Map(), updated: frame})
             ++W.uploads
         }
-        else if (e.version !== source.contentVersion || op.volatile && e.updated !== frame) {
+        else if (e.version !== source.contentVersion || op.volatile && !op.baked && e.updated !== frame) {
             e.base.update()
             e.version = source.contentVersion
             e.updated = frame
@@ -1481,7 +1759,7 @@ const gpuRenderer = {
     // Off (retainEntities false): every frame records the passes as before (TASK-1752).
     retainEntities: true,
     retained: null,
-    retainWork: {frames: 0, records: 0, cells: 0, changed: 0, stale: 0, full: 0, bloom: 0, sprites: 0, rasters: 0, released: 0},
+    retainWork: {frames: 0, records: 0, cells: 0, changed: 0, stale: 0, full: 0, bloom: 0, sprites: 0, rasters: 0, released: 0, bars: 0},
     // The retained layers' world-space containers (made once): buildings (rendered with the frame's into the buildings' texture),
     // bloom, and units (the units pass's cells, then the bars', then the town glows').
     retainedLayers() {
@@ -1734,6 +2012,22 @@ const gpuRenderer = {
         const box = new PIXI.Container(), F = this.retained.frame, RW = this.retainWork
         const ia = 1 / cam.a, id = 1 / cam.d, m = this.layoutMatrix || (this.layoutMatrix = new PIXI.Matrix())
         for (const op of ops) {
+            if (op.bar) {
+                // TASK-1763: a bar of plain boxes, drawn by its shader at the frame's camera (not camera-dependent)
+                const k = op.m, mesh = this.barMesh(op)
+                m.set(k[0] * ia, k[1] * id, k[2] * ia, k[3] * id, (k[4] - dx - cam.e) * ia, (k[5] - dy - cam.f) * id)
+                mesh.transform.setFromMatrix(m)
+                const xs = op.bar.flatMap(b => [b.x0 - b.h, b.x1 + b.h]), ys = op.bar.flatMap(b => [b.y0 - b.h, b.y1 + b.h])
+                const X = [Math.min(...xs), Math.max(...xs)].map(v => m.a * v + m.tx), Y = [Math.min(...ys), Math.max(...ys)].map(v => m.d * v + m.ty)
+                mesh.__box = [Math.min(...X), Math.min(...Y), Math.max(...X), Math.max(...Y)]
+                mesh.__bar = op.bar
+                box.addChild(mesh)
+                ++F.ops
+                ++F.relaid
+                ++RW.sprites
+                ++RW.bars
+                continue
+            }
             const sprite = new PIXI.Sprite()
             if (op.raster) {
                 op.raster.texture.frame = new PIXI.Rectangle(0, 0, op.w, op.h)
@@ -1756,7 +2050,8 @@ const gpuRenderer = {
                 sprite.alpha = op.alpha
                 const k = op.m
                 m.set(k[0] * ia, k[1] * id, k[2] * ia, k[3] * id, (k[4] - dx - cam.e) * ia, (k[5] - dy - cam.f) * id)
-                if (k[1] === 0 && k[2] === 0 && Math.abs(k[0] * op.sw - op.sw) < 1e-6 && Math.abs(k[3] * op.sh - op.sh) < 1e-6) owner.dep = true
+                // (TASK-1763: not a baked look, drawn from its own scale at every camera)
+                if (!op.baked && k[1] === 0 && k[2] === 0 && Math.abs(k[0] * op.sw - op.sw) < 1e-6 && Math.abs(k[3] * op.sh - op.sh) < 1e-6) owner.dep = true
                 ++F.images
             }
             sprite.transform.setFromMatrix(m)
