@@ -1422,39 +1422,61 @@ const gpuRenderer = {
             return 1.0 - k;
         }
         // A pending box's heart (HealthBar.drawPendingMark: two cubics, clipped to the box inside its rim), filled as Skia's
-        // supersampled path scan does: 4 sub-scanlines a pixel, on each the exact x cover of the curve's spans (the left cubic
-        // as 32 lines, the right one its mirror), within the clip.
+        // analytic scan does (SkAnalyticCubicEdge): each cubic cut at its y extremum (a fixed t of this shape: HEART_T), a piece
+        // drawn as 2..64 lines (a count of its curvature in device pixels), the y of each line's ends snapped to 1/4 pixel, the
+        // exact area of that outline in the pixel, times the clip box's cover. The right cubic is the left one's mirror.
+        const float HEART_T = 0.802958;
         vec2 cubic(vec2 a, vec2 b, vec2 c, vec2 d, float t) {
             float u = 1.0 - t;
             return u * u * u * a + 3.0 * u * u * t * b + 3.0 * u * t * t * c + t * t * t * d;
         }
+        // The integral of clamp(v, 0, 1) from 0 to v.
+        float ramp(float v) { return v <= 0.0 ? 0.0 : v < 1.0 ? 0.5 * v * v : v - 0.5; }
+        // The signed area of the pixel (0..1, 0..1) right of the line from a to b, within the line's own rows.
+        float lineArea(vec2 a, vec2 b) {
+            float y0 = clamp(a.y, 0.0, 1.0), y1 = clamp(b.y, 0.0, 1.0);
+            if (y0 == y1) return 0.0;
+            float k = (b.x - a.x) / (b.y - a.y), v0 = 1.0 - (a.x + (y0 - a.y) * k), v1 = 1.0 - (a.x + (y1 - a.y) * k);
+            float mean = abs(v1 - v0) < 0.001 ? clamp(0.5 * (v0 + v1), 0.0, 1.0) : (ramp(v1) - ramp(v0)) / (v1 - v0);
+            return (y1 - y0) * mean;
+        }
+        float heartBend(float a, float b, float c, float d) {
+            return max(abs(floor((a * 8.0 - b * 15.0 + c * 6.0 + d) * 9.5)), abs(floor((a + b * 6.0 - c * 15.0 + d * 8.0) * 9.5)));
+        }
+        // The lines Skia draws a cubic piece as (its diff_to_shift).
+        float heartLines(vec2 a, vec2 b, vec2 c, vec2 d) {
+            float dx = heartBend(a.x, b.x, c.x, d.x), dy = heartBend(a.y, b.y, c.y, d.y);
+            float dist = floor((max(dx, dy) + floor(min(dx, dy) * 0.5) + 16.0) / 32.0);
+            return dist < 2.0 ? 2.0 : dist < 8.0 ? 4.0 : dist < 32.0 ? 8.0 : dist < 128.0 ? 16.0 : dist < 512.0 ? 32.0 : 64.0;
+        }
+        // One piece's area in the pixel at o, and in the pixel mirrored about cx (its left edge at mx).
+        vec2 heartPiece(vec2 a, vec2 b, vec2 c, vec2 d, vec2 o, float mx) {
+            float n = heartLines(a, b, c, d);
+            vec2 area = vec2(0.0), q = vec2(a.x, floor((a.y - o.y) * 4.0 + 0.5) * 0.25);
+            for (int i = 1; i <= 64; ++i) {
+                if (float(i) > n) break;
+                vec2 e = cubic(a, b, c, d, float(i) / n);
+                e.y = floor((e.y - o.y) * 4.0 + 0.5) * 0.25;
+                area += vec2(lineArea(vec2(q.x - o.x, q.y), vec2(e.x - o.x, e.y)), lineArea(vec2(q.x - mx, q.y), vec2(e.x - mx, e.y)));
+                q = e;
+            }
+            return area;
+        }
         float heartCover(vec4 r, float h, vec2 p) {
             float x = r.x + h, y = r.y + h, w = r.z - r.x - 2.0 * h, hh = r.w - r.y - 2.0 * h;
             if (w <= 0.0 || hh <= 0.0) return 0.0;
+            float clip = span(x, x + w, p.x) * span(y, y + hh, p.y);
+            if (clip <= 0.0) return 0.0;
             float cx = x + w * 0.5, cy = y + hh * 0.5, s = w * 0.86, top = cy - s * 0.3;
             vec2 a = vec2(cx, cy + s * 0.45), b = vec2(cx - s * 0.6, cy + s * 0.02), c = vec2(cx - s * 0.55, top - s * 0.32), d = vec2(cx, top + s * 0.02);
-            float cov = 0.0;
-            for (int k = 0; k < 4; ++k) {
-                float sy = p.y - 0.5 + (float(k) + 0.5) * 0.25;
-                if (sy < y || sy > y + hh) continue;
-                float x0 = 1e9, x1 = -1e9;
-                int n = 0;
-                vec2 q = a;
-                for (int i = 1; i <= 32; ++i) {
-                    vec2 e = cubic(a, b, c, d, float(i) / 32.0);
-                    if ((q.y <= sy) != (e.y <= sy)) {
-                        float xc = q.x + (sy - q.y) * (e.x - q.x) / (e.y - q.y);
-                        x0 = min(x0, xc);
-                        x1 = max(x1, xc);
-                        ++n;
-                    }
-                    q = e;
-                }
-                if (n == 0) continue;
-                float hi = n == 1 ? cx : x1;
-                cov += 0.25 * (span(max(x0, x), min(hi, x + w), p.x) + span(max(2.0 * cx - hi, x), min(2.0 * cx - x0, x + w), p.x));
-            }
-            return cov;
+            vec2 ab = mix(a, b, HEART_T), bc = mix(b, c, HEART_T), cd = mix(c, d, HEART_T);
+            vec2 abc = mix(ab, bc, HEART_T), bcd = mix(bc, cd, HEART_T), m = mix(abc, bcd, HEART_T);
+            vec2 o = p - 0.5;
+            float mx = 2.0 * cx - p.x - 0.5;
+            vec2 area = heartPiece(a, ab, abc, m, o, mx) + heartPiece(m, bcd, cd, d, o, mx);
+            float y0 = floor((d.y - o.y) * 4.0 + 0.5) * 0.25, y1 = floor((a.y - o.y) * 4.0 + 0.5) * 0.25;
+            area += vec2(lineArea(vec2(cx - o.x, y0), vec2(cx - o.x, y1)), lineArea(vec2(cx - mx, y0), vec2(cx - mx, y1)));
+            return min(1.0, abs(area.x) + abs(area.y)) * clip;
         }
         void main() {
             // (the pixel's centre: the interpolated device position is off by up to ~0.01 px at these magnitudes, enough to flip
