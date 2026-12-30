@@ -1,7 +1,7 @@
 {
   "format": 1,
   "algorithm": "sha256(path NUL bytes NUL ...)",
-  "rulesVersion": "7402ecdec3dd609118346a8c9d7275477dd23c556866e720b4f5fe6b1c31d1f6",
+  "rulesVersion": "877d6dbc6b6a29e8821d05c17e2cb0d22537a22203c1903c1224c46745df8ff2",
   "scripts": [
     {
       "path": "options/assert.js",
@@ -100,8 +100,8 @@
     },
     {
       "path": "ai/coop-map-scaling.js",
-      "sha256": "9078c94b10bcd32340b4256dd5c4528d143b549114bf0b397f5425c96d6f1223",
-      "bytes": 7562
+      "sha256": "32576a5d3588ae55ef93ec754b216187b31a29969df3492a6c1da6ab37b82c00",
+      "bytes": 7644
     },
     {
       "path": "ai/coop-hex-geometry.js",
@@ -120,8 +120,8 @@
     },
     {
       "path": "render/loadassets.js",
-      "sha256": "1f95c9c9162ad7793a0272332f5481f019d01a056fec2a2d1d6935b6107651ba",
-      "bytes": 56356
+      "sha256": "331e001c0ed336ed33d7eb227544c54e965f9daf0d0256201b07bb129c44b266",
+      "bytes": 56548
     },
     {
       "path": "render/staticons.js",
@@ -480,8 +480,8 @@
     },
     {
       "path": "ai/wave-config.js",
-      "sha256": "4a5f1ca39ef2e2137b7407a0a0691a556df52b6f208536f8e7edf780ae67c510",
-      "bytes": 4578
+      "sha256": "9f8ae3b8db079222be8ac5f618f4e643658ca0636e40955d4c426c8f806e94d7",
+      "bytes": 4634
     },
     {
       "path": "ai/wave-composition.js",

@@ -34,7 +34,8 @@ const demonSpriteImages = ['imp', 'clawling', 'hound', 'houndLeft', 'brute', 'bu
     'spitter', 'emberArcher', 'hexcaster', 'ravager', 'ravagerLeft', 'demonLord', 'bombard', 'bombardLeft', 'mortar', 'mortarLeft',
     'demonQueen',
     'demonPortalMelee', 'demonPortalRanged', 'demonPortalSiege',
-    'demonPortalHeavy', 'demonPortalCavalry', 'demonPortalChaos', 'demonPortalMage']
+    'demonPortalHeavy', 'demonPortalCavalry', 'demonPortalChaos', 'demonPortalMage',
+    'demonPortalBrute', 'demonPortalEmber']
 for (const name of demonSpriteImages) assets[name] = new Image()
 // Undead artwork for ordinary units owned by the demon slot, shared by both themes.
 const undeadSpriteImages = ['undead/noob', 'undead/archer', 'undead/KOHb', 'undead/KOHbLeft',
@@ -79,6 +80,8 @@ const atmosphericBuildingImages = Object.freeze({
     demonPortalCavalry: 'assets/atmosphere/buildings/demonPortalCavalry.svg',
     demonPortalChaos: 'assets/atmosphere/buildings/demonPortalChaos.svg',
     demonPortalMage: 'assets/atmosphere/buildings/demonPortalMage.svg',
+    demonPortalBrute: 'assets/atmosphere/buildings/demonPortalBrute.svg',
+    demonPortalEmber: 'assets/atmosphere/buildings/demonPortalEmber.svg',
 })
 let imagesCountLoaded = 0
 let spriteImages = ['town', 'farm', 'noob', 'archer', 'archerLeft',

@@ -23,10 +23,10 @@ const COOP_HEX_RADIUS = Object.freeze({
     big: Object.freeze({scale: 14, min: 16})
 })
 // Three melee, ranged and mage portals, two cavalry portals and one of each remaining category
-// (siege, heavy, chaos) per initial human, 14 in all,
+// (siege, heavy, chaos) per initial human, 14 in all (no brute or ember portal yet: 0 per human),
 // plus COOP_EXTRA_HEAVY_PORTALS heavy portals per map. Matches COOP_PORTAL_CATEGORIES (ai/wave-config.js),
 // which the server does not load.
-const COOP_PORTAL_CATEGORY_ORDER = Object.freeze(['melee', 'ranged', 'siege', 'heavy', 'cavalry', 'chaos', 'mage'])
+const COOP_PORTAL_CATEGORY_ORDER = Object.freeze(['melee', 'ranged', 'siege', 'heavy', 'cavalry', 'chaos', 'mage', 'brute', 'ember'])
 const COOP_EXTRA_HEAVY_PORTALS = 2
 // Hand-made tutorial co-op maps (GameMap coop {tutorial:true}) list their own portals and use a
 // fixed spawn table instead of the generated schedule: from round 4, every 4 rounds, each free
@@ -60,7 +60,7 @@ function getCoopTutorialNextProduction(category, completedRound) {
         if (type) return {round, type, roundsRemaining: round - completedRound}
     }
 }
-const COOP_PORTALS_PER_HUMAN = Object.freeze({melee: 3, ranged: 3, siege: 1, heavy: 1, cavalry: 2, chaos: 1, mage: 3})
+const COOP_PORTALS_PER_HUMAN = Object.freeze({melee: 3, ranged: 3, siege: 1, heavy: 1, cavalry: 2, chaos: 1, mage: 3, brute: 0, ember: 0})
 
 function baselineRadius(initialHumanCount, size) {
     const preset = COOP_HEX_RADIUS[size]

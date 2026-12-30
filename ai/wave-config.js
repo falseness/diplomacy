@@ -1,10 +1,10 @@
-// Default portal durability (uncategorized portals, DemonPortal.maxHP); wave production uses the six-category schedule below.
+// Default portal durability (uncategorized portals, DemonPortal.maxHP); wave production uses the per-category schedule below.
 const COOP_PORTAL_HEALTH = 6;
-// Every portal has 6 HP: common (melee/ranged) and elite (siege/heavy/chaos/mage/cavalry) alike.
+// Every portal has 6 HP: common (melee/ranged) and elite (siege/heavy/chaos/mage/cavalry/brute/ember) alike.
 const COOP_COMMON_PORTAL_HEALTH = 6;
 const COOP_ELITE_PORTAL_HEALTH = 6;
 const COOP_COMMON_PORTAL_CATEGORIES = Object.freeze(['melee', 'ranged']);
-const COOP_ELITE_PORTAL_CATEGORIES = Object.freeze(['siege', 'heavy', 'chaos', 'mage', 'cavalry']);
+const COOP_ELITE_PORTAL_CATEGORIES = Object.freeze(['siege', 'heavy', 'chaos', 'mage', 'cavalry', 'brute', 'ember']);
 
 function coopPortalHealth(category) {
   if (COOP_COMMON_PORTAL_CATEGORIES.includes(category)) return COOP_COMMON_PORTAL_HEALTH;
@@ -23,13 +23,15 @@ function validateCoopWaveRound(round) {
 const COOP_TYPED_WAVE_SCHEDULE = Object.freeze({
   waveInterval: 4,
   categories: Object.freeze(Object.fromEntries(Object.entries({
-    melee: [[4, 'imp'], [12, 'clawling'], [16, 'brute']],
-    ranged: [[4, 'spitter'], [16, 'emberArcher']],
+    melee: [[4, 'imp'], [12, 'clawling']],
+    ranged: [[4, 'spitter']],
     siege: [[16, 'bombard'], [32, 'mortar']],
     heavy: [[20, 'bulwark']],
     cavalry: [[16, 'ravager'], [24, 'hound']],
     chaos: [[28, 'demonLord']],
-    mage: [[20, 'hexcaster'], [36, 'demonQueen']]
+    mage: [[20, 'hexcaster'], [36, 'demonQueen']],
+    brute: [[16, 'brute']],
+    ember: [[16, 'emberArcher']]
   }).map(([category, steps]) => [category,
     Object.freeze(steps.map(([round, type]) => Object.freeze({round, type})))])))
 });
