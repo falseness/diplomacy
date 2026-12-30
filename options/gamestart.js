@@ -1882,6 +1882,10 @@ class GameManager {
     }
     static load() {
         this.clearBasisValues()
+        // The selection of the game left behind (a new game drops it in startTurn): its unit would take the first click's
+        // order on the loaded board, a copy of a unit already there, or throw where its cell is off a smaller board.
+        gameEvent.removeSelection()
+        gameEvent.hideAll()
         actionManager.clear()
         this.clearHumanCommands()
         this.clearActionLog()
