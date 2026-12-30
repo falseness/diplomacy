@@ -988,13 +988,13 @@ class HotseatSettingsTree extends SetupSettingsTree {
 }
 
 // The online game controls of the lobby flow's create-lobby screen: the setup screen with at least 2 co-op humans and
-// 'asynchronous moves' as the last row. Online always uses the long timer.
+// 'Pause clock when away' (lobby:create's asyncMoves) as the last row. Online always uses the long timer.
 class OnlineGameSettings extends SetupSettingsTree {
     isOnline = true
     constructor(_menu, primary) {
         super(_menu, {title: 'Create game', minimumHumans: 2, primary,
-            option: {key: 'asyncMovesCheckBox', text: 'asynchronous moves', name: 'Asynchronous moves',
-                hint: 'Each player has their own clock'}})
+            option: {key: 'asyncMovesCheckBox', text: 'pause clock when away', name: 'Pause clock when away',
+                hint: 'Your turn timer stops while you are not in the game'}})
     }
     get selectedMap() {
         if (this.isCoop && (!Number.isInteger(this.playersSlider.value) || this.playersSlider.value < 2 ||
