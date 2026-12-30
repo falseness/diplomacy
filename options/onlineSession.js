@@ -182,8 +182,9 @@ class OnlineSession {
         return ack
     }
     // lobby:create with a host-built initial board; mapName is null for co-op.
+    // pauseMode 'preserve-turn': a pause keeps the half-played turn (server lobbies.js createLobby).
     createLobby(board, mapName, asyncMoves = false) {
-        return this.request('lobby:create', {board, mapName, asyncMoves})
+        return this.request('lobby:create', {board, mapName, asyncMoves, pauseMode: 'preserve-turn'})
     }
     joinLobby(lobbyId) {
         return this.request('lobby:join', {lobbyId})
