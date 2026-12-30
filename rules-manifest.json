@@ -1,7 +1,7 @@
 {
   "format": 1,
   "algorithm": "sha256(path NUL bytes NUL ...)",
-  "rulesVersion": "01fb6fd7d2d64aaf1ce4481a5bc8f1156bfb8b1eeb5452ebd9e7182bb89dfe91",
+  "rulesVersion": "e90e22dcf94d053bb69aa0c1950acd7dca69c8f58d109c16eb1916a5196c4a59",
   "scripts": [
     {
       "path": "options/assert.js",
@@ -280,8 +280,8 @@
     },
     {
       "path": "events/events.js",
-      "sha256": "f754b8042bd23e99b1e96128acbc1f41f43a4ad365e470b64689d16b64e387f2",
-      "bytes": 29948
+      "sha256": "b16e3e2f1c4e4e34e46f93f075c328e079ba83b46c078741ae5af577f3653dc2",
+      "bytes": 30175
     },
     {
       "path": "options/onlineHubRows.js",
@@ -295,8 +295,8 @@
     },
     {
       "path": "menu/replay.js",
-      "sha256": "ee0200dd14cf0cb3407b0cc86ca9d86ed27a706123322160d4d056a0fcbf9cc0",
-      "bytes": 36671
+      "sha256": "3209fbc3f54afe81504b631e7b6c87fa6af1815c939bed26c306fa70459f9a33",
+      "bytes": 38037
     },
     {
       "path": "menu/menu.js",

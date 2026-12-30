@@ -421,7 +421,17 @@ class Events {
             }
             return 
         }
+        this.keyboardCamera(keycode, isRepeat, time)
         
+        /*if (keycode == 81) {
+            saveManager.save()
+        }
+        if (keycode == 87) {
+            saveManager.load()
+        }*/
+    }
+    // TASK-1907: arrow/WASD camera keys (the game's keyboard() and the replay viewer); other keys are ignored
+    keyboardCamera(keycode, isRepeat = false, time = undefined) {
         if (this.goLeftKeys.has(keycode) || this.goRightKeys.has(keycode)) {
             // auto-repeat keeps the original press order
             if (!isRepeat)
@@ -435,13 +445,6 @@ class Events {
             this.pressed_vertical_keys.add(keycode)
             this.updateScreenSpeed(time)
         }
-        
-        /*if (keycode == 81) {
-            saveManager.save()
-        }
-        if (keycode == 87) {
-            saveManager.load()
-        }*/
     }
     keyup(keycode, time = undefined) {
         // a 65 

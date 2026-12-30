@@ -611,6 +611,23 @@ class ReplayViewer {
         if (!mobilePhone) {
             document.addEventListener('mousemove', mousemove)
             document.addEventListener('wheel', mousewheel)
+            // TASK-1907: the camera keys and keyboard zoom work as in a game; no other game key reaches it
+            this.onKeydown = event => {
+                if (isEditableTarget(event.target) || gameEvent.keyboardZoom(event))
+                    return
+                gameEvent.keyboardCamera(event.keyCode, event.repeat, event.timeStamp)
+            }
+            this.onKeyup = event => {
+                gameEvent.releaseZoomKey(event)
+                gameEvent.keyup(event.keyCode, event.timeStamp)
+            }
+            this.onBlur = () => {
+                gameEvent.resetKeyboardZoom()
+                gameEvent.resetCameraInput()
+            }
+            document.addEventListener('keydown', this.onKeydown)
+            document.addEventListener('keyup', this.onKeyup)
+            window.addEventListener('blur', this.onBlur)
         }
         nextTurnPauseInterface.visible = false
         gameEvent.screen.moveToPlayer(players[whooseTurn])
@@ -629,12 +646,24 @@ class ReplayViewer {
         replayViewer = null
         gameExit = true
         removeEvents()
+        this.removeKeyListeners()
         menu.visible = true
         menu.start()
         // The screen stayed selected while the replay was shown: enter it again (the replays inputs, the hub's feed).
         const tree = this.returnTree ?? menu.replays
         if (menu.selectedTree === tree) tree.enter()
         else menu.setTree(tree)
+    }
+    removeKeyListeners() {
+        if (!this.onKeydown)
+            return
+        document.removeEventListener('keydown', this.onKeydown)
+        document.removeEventListener('keyup', this.onKeyup)
+        window.removeEventListener('blur', this.onBlur)
+        this.onKeydown = this.onKeyup = this.onBlur = null
+        // a key held at exit must not keep scrolling or zooming the next screen's camera
+        gameEvent.resetKeyboardZoom()
+        gameEvent.resetCameraInput()
     }
     drawOverlay(ctx) {
         const text = this.session.describe()
