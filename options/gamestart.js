@@ -1999,6 +1999,7 @@ let framesPerSecond = 60
 let gameLoopFrame = false
 // Runs one step of a game-loop frame; an exception is logged (console.error with its stack, at most once per
 // distinct step + message, then a count every 600 repeats) instead of escaping and stopping the loop.
+// The first of each is also pushed to window.gameLoopErrorLog as {step, message, stack}: the page tests read it as a page error.
 const gameLoopErrors = new Map()
 function gameLoopGuard(step, run) {
     try {
@@ -2007,8 +2008,13 @@ function gameLoopGuard(step, run) {
         const key = step + ': ' + (error && error.message)
         const count = (gameLoopErrors.get(key) || 0) + 1
         gameLoopErrors.set(key, count)
-        if (count === 1) console.error('game loop ' + step + ' failed; the frame is skipped', error)
-        else if (count % 600 === 0) console.error('game loop ' + step + ' failed ' + count + ' times: ' + key)
+        if (count === 1) {
+            if (typeof window !== 'undefined') {
+                window.gameLoopErrorLog = window.gameLoopErrorLog || []
+                window.gameLoopErrorLog.push({step, message: String(error && error.message || error), stack: error && error.stack})
+            }
+            console.error('game loop ' + step + ' failed; the frame is skipped', error)
+        } else if (count % 600 === 0) console.error('game loop ' + step + ' failed ' + count + ' times: ' + key)
     }
 }
 function gameLoop(frameTime) {
