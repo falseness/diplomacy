@@ -271,17 +271,26 @@ class TutorialTips {
             !gameEvent.waitingMode && actionManager.arr.length === 0
     }
     static paused() {
-        if (!TutorialTips.running || TutorialTips.offer || TutorialTips.active)
-            return true
-        if (whooseTurn !== TUTORIAL_HUMAN_SLOT || gameEvent.waitingMode)
-            return true
-        if (typeof turnPlaybackView !== 'undefined' && turnPlaybackView.active)
-            return true
-        if ((typeof tutorialResultInterface !== 'undefined' && tutorialResultInterface.visible) ||
-                (typeof tutorialPauseInterface !== 'undefined' && tutorialPauseInterface.visible) ||
-                (typeof menu !== 'undefined' && menu && menu.visible))
+        if (!TutorialTips.running || TutorialTips.offer || TutorialTips.active || !TutorialTips.redToAct())
             return true
         return typeof document !== 'undefined' && !!document.hidden
+    }
+    // Red's own turn on the board: no AI turn or its playback, result screen, pause menu or menu.
+    static redToAct() {
+        if (whooseTurn !== TUTORIAL_HUMAN_SLOT || gameEvent.waitingMode)
+            return false
+        if (typeof turnPlaybackView !== 'undefined' && turnPlaybackView.active)
+            return false
+        return !((typeof tutorialResultInterface !== 'undefined' && tutorialResultInterface.visible) ||
+            (typeof tutorialPauseInterface !== 'undefined' && tutorialPauseInterface.visible) ||
+            (typeof menu !== 'undefined' && menu && menu.visible))
+    }
+    // TASK-1771: the light bulb button (render/draw.js drawTipBulb): null (not shown), 'dim' until the thinking clock reaches
+    // the tip's delay, 'glow' from then on, at any point of the attempt (the offer needs the start state, the bulb does not).
+    static get bulb() {
+        if (!TutorialTips.running || TutorialManager.switching || !TutorialTips.redToAct())
+            return null
+        return TutorialTips.clockMs >= TutorialTips.tip.delayMs ? 'glow' : 'dim'
     }
     // Each game loop frame: the wall time since the last frame (at most FRAME_CAP_MS) counts unless paused.
     static frame(now) {

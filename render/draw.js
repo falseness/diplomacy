@@ -1410,6 +1410,72 @@ function tutorialTipOfferKey(keyCode) {
     return gameEvent.isPressKeyCode(keyCode)
 }
 
+// TASK-1771: a tutorial tip's light bulb button (index.html tipBulbButton) in the state TutorialTips.bulb gives: unlit
+// before the tip's delay, lit from then on, not drawn and not clickable without one. Its picture is the parchment icon
+// (ParchmentIconImage 'bulb' / 'bulbLit'), in the cached interface under the panels like the statistics button.
+const TIP_BULB = {
+    // In button sizes: the gold outline's width and glow blur, the sprite's room round the button; the pulse's alpha range.
+    outline: 0.06, glow: 0.22, room: 0.4, alpha: [0.25, 1],
+}
+function drawTipBulb(ctx) {
+    const state = TutorialTips.bulb
+    tipBulbButton.canClick = !!state
+    tipBulbButton.img.glyph = state === 'glow' ? 'bulbLit' : 'bulb'
+    tipBulbButton.draw(ctx)
+    drawTipBulb.state = state
+}
+// The lit bulb's gold outline and glow, pulsing once per CLICK_HINT.pulseMs as the click hint's, on its own clock (from its
+// first painted frame, 50 ms a frame at most). Drawn over the cached interface each frame (as the FPS counter), so the
+// animation does not have the whole interface drawn again; not while something covers the button. One sprite per size.
+// drawTipBulbPulse.paint = {elapsed, pulse, alpha, builds} (null when none).
+function drawTipBulbPulse(ctx) {
+    const covered = TutorialTips.offer || statisticsInterface.visible || barrackInterface.visible || townInterface.visible
+    drawTipBulbPulse.paint = null
+    if (drawTipBulb.state !== 'glow' || TutorialTips.bulb !== 'glow') {
+        drawTipBulbPulse.clock = null
+        return
+    }
+    if (covered)
+        return
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
+    const clock = drawTipBulbPulse.clock ||= {last: now, elapsed: 0}
+    clock.elapsed += Math.max(0, Math.min(50, now - clock.last))
+    clock.last = now
+    const B = TIP_BULB, rect = tipBulbButton.rect, size = rect.width, room = Math.ceil(size * B.room)
+    let sprite = drawTipBulbPulse.sprite
+    if (!sprite || sprite.size !== size) {
+        const canvas = document.createElement('canvas'), builds = (sprite?.builds || 0) + 1
+        canvas.width = canvas.height = Math.ceil(size) + 2 * room
+        const g = canvas.getContext('2d')
+        ParchmentIconImage.path(g, room, room, size, 0, -1)
+        g.lineJoin = 'round'
+        g.lineWidth = B.outline * size
+        g.strokeStyle = TUTORIAL_HINT_STYLE.gold
+        g.shadowColor = TUTORIAL_HINT_STYLE.glow
+        g.shadowBlur = B.glow * size
+        g.stroke()
+        g.stroke()
+        // The statistics button's outline cut out: the glow goes round it, not over it.
+        g.globalCompositeOperation = 'destination-out'
+        g.shadowColor = 'rgba(0, 0, 0, 0)'
+        ParchmentIconImage.path(g, room + iButton.rect.x - rect.x, room, iButton.rect.width, 1, -1)
+        g.fill()
+        sprite = drawTipBulbPulse.sprite = {canvas, size, builds}
+    }
+    const pulse = 0.5 - 0.5 * Math.cos(clock.elapsed / CLICK_HINT.pulseMs * Math.PI * 2)
+    const alpha = B.alpha[0] + (B.alpha[1] - B.alpha[0]) * pulse
+    ctx.save()
+    ctx.globalAlpha = alpha
+    ctx.drawImage(sprite.canvas, rect.x - room, rect.y - room)
+    ctx.restore()
+    drawTipBulbPulse.paint = {elapsed: clock.elapsed, pulse, alpha, builds: sprite.builds}
+}
+// A press on the shown bulb is the button's, not the board's under it. The press itself does nothing yet (TASK-1772 gives the tip).
+function tipBulbPress() {}
+function tipBulbClick(pos) {
+    return !!TutorialTips.bulb && tipBulbButton.click(pos)
+}
+
 // TASK-1717: tutorial 0's move hint in the concept B style (no text, no darkening): on the cell tutorialMoveHintTarget picks
 // (the KOHb's own cell for an attack) a warm gold fill with a soft edge, a flat-topped hex outline (dark brown under gold, a
 // thin cream inner line, a gold glow) and a gold arrow with a brown outline pointing down into the hex's top edge. The fill's
@@ -1956,6 +2022,8 @@ function drawInterface() {
     interfaceLayer.draw(interfaceCtx, drawInterfaceTo)
     interfaceCtx.save()
     interfaceCtx.setTransform(1, 0, 0, 1, 0, 0)
+    if (gameSettings.tutorial)
+        drawTipBulbPulse(interfaceCtx)
     // The debug mode's FPS counter, the interface's last drawing, changes every few frames: drawn over the cached
     // interface directly (none in a replay, as before).
     if (!(typeof replayViewer != 'undefined' && replayViewer))
@@ -1987,6 +2055,8 @@ function drawInterfaceTo(interfaceCtx) {
     nextTurnButton.draw(interfaceCtx)
 
     iButton.draw(interfaceCtx)
+    if (gameSettings.tutorial)
+        drawTipBulb(interfaceCtx)
 
     // A full lobby needs no banner; it reappears if a human drops out.
     const lobbyFull = onlineLobby && onlineLobby.occupiedHumans !== null &&

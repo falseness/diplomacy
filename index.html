@@ -340,6 +340,14 @@
             new Rect(WIDTH - backToMenuButtonSize, 0, backToMenuButtonSize, backToMenuButtonSize),
             statisticsInterface.show, undefined, undefined, undefined, statisticsInterface
         )
+        // TASK-1771: a tutorial tip's light bulb, left of the statistics button (render/draw.js drawTipBulb shows, dims and
+        // lights it; canClick is true only while it is shown).
+        const tipBulbPos = () => ({x: WIDTH - backToMenuButtonSize * 2.1, y: 0})
+        let tipBulbButton = new ImageButton(
+            new ParchmentIconImage('bulb', {x: NaN, y: NaN}, backToMenuButtonSize, 0, -1),
+            new Rect(tipBulbPos().x, tipBulbPos().y, backToMenuButtonSize, backToMenuButtonSize),
+            tipBulbPress, undefined, undefined, false
+        )
 
         // TASK-1486: the in-game panels after a screen resize are laid out as a fresh boot at the new size would lay
         // them out (an open panel stays open, laid out again with its state); the undo button's raised position follows
@@ -513,6 +521,8 @@
             // TASK-1719: the statistics button is the menu button's size, in the top-right corner
             icon(iButton, backToMenuButtonSize)
             iButton.pos = {x: WIDTH - backToMenuButtonSize, y: 0}
+            icon(tipBulbButton, backToMenuButtonSize)
+            tipBulbButton.pos = tipBulbPos()
 
             const errorRect = errorWindow.rect, corner = 0.03 * HEIGHT
             errorRect.width = WIDTH * 0.4

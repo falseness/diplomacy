@@ -176,7 +176,7 @@ class MenuIconImage {
     }
 }// A parchment square for the HUD buttons (menu, statistics, undo): straight, flush sides on the screen edges it
 // touches, torn inner sides, a dark-brown ink glyph. side: -1/1 per axis for the edge it touches (x: left/right,
-// y: top/bottom). Rendered once per size into an offscreen canvas; a frame only drawImages it.
+// y: top/bottom), 0 for a side away from the edges (torn too). Rendered once per size into an offscreen canvas; a frame only drawImages it.
 class ParchmentIconImage {
     static #cache = new Map()
     static renders = 0
@@ -288,7 +288,7 @@ class ParchmentIconImage {
         for (let i = 0; i <= n; i++)
             points.push([x + k * i / n, y + (top ? 0 : torn(i))])
         for (let i = 1; i <= n; i++)
-            points.push([x + k + (left ? -torn(i) : 0), y + k * i / n])
+            points.push([x + k + (edgeX > 0 ? 0 : -torn(i)), y + k * i / n])
         for (let i = 1; i <= n; i++)
             points.push([x + k - k * i / n, y + k + (top ? -torn(i) : 0)])
         for (let i = 1; i < n; i++)
@@ -345,6 +345,51 @@ class ParchmentIconImage {
             ctx.stroke()
         }
         ctx.restore()
+    }
+    // TASK-1771: the tutorial tip's light bulb: unlit (ink on the parchment), and lit (gold with rays).
+    static bulb(ctx, cx, cy, k, color, lineWidth, lit = false) {
+        ctx.save()
+        ctx.lineJoin = ctx.lineCap = 'round'
+        ctx.strokeStyle = color
+        ctx.lineWidth = lineWidth * 0.75
+        const r = 0.21 * k, y = cy - 0.05 * k
+        ctx.beginPath()
+        ctx.arc(cx, y, r, Math.PI * 0.75, Math.PI * 2.25)
+        ctx.lineTo(cx + 0.09 * k, y + 0.27 * k)
+        ctx.lineTo(cx - 0.09 * k, y + 0.27 * k)
+        ctx.closePath()
+        if (lit) {
+            const gradient = ctx.createRadialGradient(cx - r * 0.3, y - r * 0.3, r * 0.1, cx, y, r * 1.2)
+            gradient.addColorStop(0, 'rgb(255, 251, 230)')
+            gradient.addColorStop(1, 'rgb(255, 194, 26)')
+            ctx.fillStyle = gradient
+            ctx.shadowColor = 'rgb(255, 190, 30)'
+            ctx.shadowBlur = k * 0.22
+        }
+        else
+            ctx.fillStyle = 'rgba(74, 46, 20, 0.22)'
+        ctx.fill()
+        ctx.shadowBlur = 0
+        ctx.shadowColor = 'rgba(0, 0, 0, 0)'
+        ctx.stroke()
+        ctx.beginPath()
+        ctx.moveTo(cx - 0.07 * k, y + 0.355 * k)
+        ctx.lineTo(cx + 0.07 * k, y + 0.355 * k)
+        ctx.stroke()
+        if (lit) {
+            ctx.strokeStyle = 'rgb(214, 130, 10)'
+            for (let i = -2; i <= 2; i++) {
+                const a = -Math.PI / 2 + i * 0.62
+                ctx.beginPath()
+                ctx.moveTo(cx + Math.cos(a) * r * 1.42, y + Math.sin(a) * r * 1.42)
+                ctx.lineTo(cx + Math.cos(a) * r * 1.8, y + Math.sin(a) * r * 1.8)
+                ctx.stroke()
+            }
+        }
+        ctx.restore()
+    }
+    static bulbLit(ctx, cx, cy, k, color, lineWidth) {
+        ParchmentIconImage.bulb(ctx, cx, cy, k, color, lineWidth, true)
     }
     static statistics(ctx, cx, cy, k, color, lineWidth) {
         ctx.save()

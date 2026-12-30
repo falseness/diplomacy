@@ -52,7 +52,9 @@ event.stopPropagation();
 let buttonTouchIds = new Set()
 function isOnGameButton(pos) {
     const buttons = [typeof nextTurnButton != 'undefined' && nextTurnButton, typeof undoButton != 'undefined' && undoButton,
-        typeof backToMenuButton != 'undefined' && backToMenuButton, typeof iButton != 'undefined' && iButton]
+        typeof backToMenuButton != 'undefined' && backToMenuButton, typeof iButton != 'undefined' && iButton,
+        // the tip's light bulb only while it is shown: elsewhere its place is the board's
+        typeof tipBulbButton != 'undefined' && gameSettings.tutorial && TutorialTips.bulb && tipBulbButton]
     // the button's place counts even while it is hidden (next turn during the AI turn)
     return buttons.some(button => button && button.rect.isInside(pos))
 }
@@ -555,7 +557,8 @@ class Events {
             undoButton.click(pos) || backToMenuButton.click(pos) || 
             this.interface.statistics.click(pos) || this.interface.entity.click(pos) || 
             this.interface.barrack.click(pos) || this.interface.town.click(pos) || 
-            nextTurnButton.click(pos) || iButton.click(pos)
+            nextTurnButton.click(pos) || iButton.click(pos) ||
+            (gameSettings.tutorial && typeof tipBulbClick === 'function' && tipBulbClick(pos))
 
         if (clickToButton)
             return 
