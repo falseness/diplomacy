@@ -284,27 +284,56 @@ const gpuRenderer = {
         const n = parseInt(css.replace('#', ''), 16)
         return {rgb: [(n >> 16 & 255) / 255, (n >> 8 & 255) / 255, (n & 255) / 255], alpha: 1}
     },
+    // TASK-1765: the cells' source canvases kept by key (neutral: the variant's index, at the one level drawn; fog: its index; owned:
+    // its fill and variant), so a frame asks atmosphericLighting only for a key it has not drawn (a frame asked for every cell's: about
+    // 2270 lookups, 8 ms, a pan or zoom frame). A kind's sources are dropped when atmosphericLighting replaces the set they come
+    // from (another hex radius, the concept textures loaded).
+    groundSources: {},
+    GROUND_SOURCE_SETS: {neutral: 'tileVariants', fog: 'fogVariants', owned: 'ownedTiles'},
+    // The kind's kept sources ({by: key -> canvas}), an empty record when the set was replaced.
+    keptSources(kind) {
+        const L = atmosphericLighting, set = L[this.GROUND_SOURCE_SETS[kind]], concept = L.cellsReady(), kept = this.groundSources[kind]
+        if (kept && kept.set && kept.set === set && set.radius === basis.r && kept.concept === concept) return kept
+        return this.groundSources[kind] = {kind, set: null, concept, by: new Map()}
+    },
+    keptSource(kept, key, make) {
+        let source = kept.by.get(key)
+        if (!source) {
+            kept.by.set(key, source = make())
+            kept.set = atmosphericLighting[this.GROUND_SOURCE_SETS[kept.kind]]
+        }
+        return source
+    },
     // What the Canvas 2D draw puts on each cell (Grid.drawHexagons / drawFogOfWar's choice): {i, j, c (centre), kind:
     // 'neutral' / 'owned' (in the grout, its tile), 'unknown' (a fog tile, no grout) or 'fog' (fogged), source (its canvas)}.
     groundCells(board) {
         const L = atmosphericLighting, T = L.TILE, cells = [], fogCells = []
         const concept = L.cellsReady(), level = concept ? T.cells.levels[T.cells.levels.length - 1] : undefined
+        const neutral = this.keptSources('neutral'), fog = this.keptSources('fog'), owned = this.keptSources('owned')
+        const fogSource = hexagon => {
+            const index = L.fogIndex(hexagon)
+            return this.keptSource(fog, index, () => L.fogVariant(index))
+        }
         for (let i = 0; i < board.arr.length; ++i)
             for (let j = 0; j < board.arr[i].length; ++j) {
                 const cell = board.arr[i][j]
                 if (cell.building.isMapEdge) continue
                 const observed = board.observedHexagon(cell)
                 if (isFogOfWar && !board.fogOfWar[i][j] && !observed) {
-                    fogCells.push({i, j, c: cell.hexagon.calcPos(), kind: 'fog', source: L.fogVariant(L.fogIndex(cell.hexagon))})
+                    fogCells.push({i, j, c: cell.hexagon.calcPos(), kind: 'fog', source: fogSource(cell.hexagon)})
                     continue
                 }
                 const hexagon = observed || cell.hexagon, c = hexagon.calcPos()
                 if (hexagon.unknown)
-                    fogCells.push({i, j, c, kind: 'unknown', source: L.fogVariant(L.fogIndex(hexagon))})
-                else if (hexagon.playerColor === 0)
-                    cells.push({i, j, c, kind: 'neutral', source: L.tileVariant(L.neutralIndex(hexagon), level)})
-                else
-                    cells.push({i, j, c, kind: 'owned', source: L.ownedTile(hexagon.tileHash % T.variants, L.tileFill(hexagon))})
+                    fogCells.push({i, j, c, kind: 'unknown', source: fogSource(hexagon)})
+                else if (hexagon.playerColor === 0) {
+                    const index = L.neutralIndex(hexagon)
+                    cells.push({i, j, c, kind: 'neutral', source: this.keptSource(neutral, index, () => L.tileVariant(index, level))})
+                }
+                else {
+                    const index = hexagon.tileHash % T.variants, fill = L.tileFill(hexagon)
+                    cells.push({i, j, c, kind: 'owned', source: this.keptSource(owned, fill + index, () => L.ownedTile(index, fill))})
+                }
             }
         return {cells, fogCells}
     },
@@ -1268,8 +1297,16 @@ const gpuRenderer = {
             return ++W.fallbacks, false
         // A retained cell's bar of plain boxes: drawn by the bar shader at every camera (barOp), no texture.
         if (rec.own && this.barOp(rec, owner, t)) return ++W.bars, true
-        const S = this.bakeScale(t)
-        if (!(S > 0 && Number.isFinite(S))) return ++W.fallbacks, false
+        const S = this.bakeScale(t), bake = this.bakedLook(shape, lines, S, real, owner)
+        if (!bake) return ++W.fallbacks, false
+        rec.context.drawImage(bake.canvas, x - bake.ox / S, y - bake.oy / S, bake.canvas.width / S, bake.canvas.height / S)
+        return true
+    },
+    // The kept look of shape at bake scale S with the line styles of context real (lines: them as a key), painted when there is
+    // none yet; null: too large to bake.
+    bakedLook(shape, lines, S, real, owner) {
+        const W = this.bakeWork
+        if (!(S > 0 && Number.isFinite(S))) return null
         const key = shape.key + '#' + lines + '#' + S
         let bake = this.bakes.get(key)
         if (bake) {
@@ -1280,7 +1317,7 @@ const gpuRenderer = {
         }
         else {
             bake = this.makeBake(shape, S, real, owner)
-            if (!bake) return ++W.fallbacks, false
+            if (!bake) return null
             if (this.bakes.size >= this.BAKE_MAX) {
                 this.bakes.delete(this.bakes.keys().next().value)
                 ++W.evicted
@@ -1288,8 +1325,7 @@ const gpuRenderer = {
             this.bakes.set(key, bake)
             ++W.bakes
         }
-        rec.context.drawImage(bake.canvas, x - bake.ox / S, y - bake.oy / S, bake.canvas.width / S, bake.canvas.height / S)
-        return true
+        return bake
     },
     // The look's canvas: the owner's shape painted at scale S, its anchor at (ox, oy), as SpriteCache.build paints a sprite.
     makeBake(shape, S, real, owner) {
@@ -1820,7 +1856,7 @@ const gpuRenderer = {
         L.bloomRoot = new PIXI.Container()
         L.bloomRoot.addChild(R.bloom, L.bloom)
         L.unitsRoot = new PIXI.Container()
-        L.unitsRoot.addChild(R.units, L.units)
+        L.unitsRoot.addChild(R.units, L.units, R.texts)
         const at = this.app.stage.children.indexOf(this.world) + 1
         this.app.stage.addChildAt(L.unitsRoot, at)
         this.app.stage.addChildAt(L.bloomRoot, at)
@@ -2002,10 +2038,10 @@ const gpuRenderer = {
     retained: null,
     retainWork: {frames: 0, records: 0, cells: 0, changed: 0, stale: 0, full: 0, bloom: 0, sprites: 0, rasters: 0, released: 0, bars: 0},
     // The retained layers' world-space containers (made once): buildings (rendered with the frame's into the buildings' texture),
-    // bloom, and units (the units pass's cells, then the bars', then the town glows').
+    // bloom, units (the units pass's cells, then the bars', then the town glows') and, over the live parts, texts (placeText).
     retainedLayers() {
         if (this.retainedRoots) return this.retainedRoots
-        const R = {buildings: new PIXI.Container(), bloom: new PIXI.Container(), units: new PIXI.Container(),
+        const R = {buildings: new PIXI.Container(), bloom: new PIXI.Container(), units: new PIXI.Container(), texts: new PIXI.Container(),
             cells: {buildings: new PIXI.Container(), units: new PIXI.Container(), bars: new PIXI.Container(), glow: new PIXI.Container()}}
         R.buildings.addChild(R.cells.buildings)
         R.units.addChild(R.cells.units, R.cells.bars, R.cells.glow)
@@ -2028,7 +2064,7 @@ const gpuRenderer = {
         const key = this.retainedKey(board)
         if (!S || S.board !== board || S.key !== key) {
             if (S) this.dropRetained()
-            S = this.retained = {board, key, cells: new Map(), bloom: null, info: new Set(), last: null, range: null, scratch: [], frame: null}
+            S = this.retained = {board, key, cells: new Map(), bloom: null, texts: new Map(), info: new Set(), last: null, range: null, scratch: [], frame: null}
         }
         ++RW.frames
         const cam = {a: t.a, b: t.b, c: t.c, d: t.d, e: t.e, f: t.f, lod: !!board.lod}
@@ -2379,7 +2415,49 @@ const gpuRenderer = {
         if (!S) return
         for (const c of S.cells.values()) this.dropRecord(c)
         if (S.bloom) this.dropRecord(S.bloom)
+        for (const text of S.texts.values()) this.dropRecord(text)
         this.retained = null
+    },
+    // TASK-1765: THE CELLS' OUTLINED TEXTS (Grid.drawCellText: a production's turns) WHILE THE CAMERA MOVES. On the main canvas
+    // each was a SpriteCache sprite made at the camera's scale and sub-pixel phase: a zoom frame built up to 64 for the scale of
+    // the frame before (never drawn again), a pan frame those of new phases. While the camera moves (SpriteCache.moving) a text
+    // is a retained sprite in world space instead, over the units and effects: its baked look (bakedLook: painted once per text,
+    // uploaded once, whatever the camera). At rest the texts are drawn on the main canvas, exact, as before; their sprites are
+    // made then too (hidden), so a gesture's first frame finds them.
+    // beginTexts: null when this frame's texts are all the main canvas's (nothing retained, debug's texts, a level of detail:
+    // no text), else {shown: the camera moves, main, S: the bake scale, lines}, every text hidden until placed.
+    beginTexts(board, main) {
+        const S = this.retained
+        if (!S || S.board !== board) return null
+        for (const text of S.texts.values()) if (text.segs) text.segs.texts.visible = false
+        if (!this.retainEntities || !S.frame || board.lod || debug || typeof SpriteCache === 'undefined' || !SpriteCache.enabled)
+            return null
+        const t = main.getTransform()
+        if (t.b !== 0 || t.c !== 0 || !(t.a > 0) || !(t.d > 0)) return null
+        return {shown: SpriteCache.moving, main, S: this.bakeScale(t), lines: main.lineJoin + '|' + main.lineCap + '|' + main.miterLimit}
+    },
+    // Cell index's text: its sprite kept while its look and place are, shown when the camera moves. False: the caller draws the
+    // text on the main canvas (at rest; a text without an outline or too large to bake).
+    placeText(texts, index, text) {
+        const shape = text.strokeWidth && text.text !== '' && text.text !== undefined && text.text !== null ? text.spriteShape() : null
+        if (!shape || shape.dead) return false
+        const {S, lines, main} = texts, R = this.retained, {x, y} = text.pos, key = shape.key + '#' + lines + '#' + S
+        let kept = R.texts.get(index)
+        if (!kept || kept.key !== key || kept.x !== x || kept.y !== y) {
+            if (kept) this.dropRecord(kept)
+            R.texts.set(index, kept = {key, x, y, segs: null})
+            const bake = this.bakedLook(shape, lines, S, main, text), cam = R.last
+            if (bake) {
+                const {width, height} = bake.canvas
+                const box = this.retainedSprites([{source: bake.canvas, sx: 0, sy: 0, sw: width, sh: height, volatile: false, alpha: 1, blend: 'NORMAL', baked: true,
+                    m: [cam.a / S, 0, 0, cam.d / S, cam.a * (x - bake.ox / S) + cam.e, cam.d * (y - bake.oy / S) + cam.f]}], cam, 0, 0, kept, 'units')
+                this.retainedRoots.texts.addChild(box)
+                kept.segs = {texts: box}
+            }
+        }
+        if (!kept.segs) return false
+        kept.segs.texts.visible = texts.shown
+        return texts.shown
     },
     // Whether the retained buildings draw anything this frame.
     retainedBuildings() {
@@ -2393,7 +2471,7 @@ const gpuRenderer = {
         if (!roots) return
         // (the main context's transform the frame recorded with: the ops were put into world space by it)
         const on = !!(this.retainEntities && S && S.frame), t = S && S.last
-        for (const k of ['buildings', 'bloom', 'units']) {
+        for (const k of ['buildings', 'bloom', 'units', 'texts']) {
             const box = roots[k]
             box.visible = on
             if (!on) continue

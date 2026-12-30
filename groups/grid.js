@@ -697,10 +697,11 @@ class Grid extends SpritesGroup {
     // Cell texts are set while their cells are drawn (production previews), within the same
     // drawn range, so the range also holds every text to draw and clear.
     // (TASK-1551: range given: a lit layer strip's cells, the same for drawOther before.)
-    drawCellText(ctx, range = this.drawRange(ctx)) {
+    // TASK-1765: placed (the GPU renderer's frames): given a text's cell index and the text, true when it is drawn elsewhere.
+    drawCellText(ctx, range = this.drawRange(ctx), placed = null) {
         // A level-of-detail frame has no logic text to draw (lodTransform).
         if (!debug && (!this.drawLogicText || this.lod)) {
-            this.drawInfoTexts(ctx, range)
+            this.drawInfoTexts(ctx, range, placed)
             return
         }
         // TASK-1729: debug's coordinate texts drawn in a row set the font and styles once (coordTextRun).
@@ -716,7 +717,8 @@ class Grid extends SpritesGroup {
                         this.coordTextRun(ctx, cell.coordText, run)
                     }
                     else if (fogShowsPortalPreview(cell.building) && cell.infoText.text != '') {
-                        cell.infoText.draw(ctx)
+                        if (!placed?.(i * this.arr[0].length + j, cell.infoText))
+                            cell.infoText.draw(ctx)
                         run.key = null
                         cell.infoText.text = ''
                     }
@@ -724,14 +726,16 @@ class Grid extends SpritesGroup {
                 }
 
                 if (this.drawLogicText && cell.logicText.text != '') {
-                    cell.logicText.draw(ctx)
+                    if (!placed?.(i * this.arr[0].length + j, cell.logicText))
+                        cell.logicText.draw(ctx)
                     run.key = null
                 }
                 else if (debug) {
                     this.coordTextRun(ctx, cell.coordText, run)
                 }
                 else if (cell.infoText.text != '') {
-                    cell.infoText.draw(ctx)
+                    if (!placed?.(i * this.arr[0].length + j, cell.infoText))
+                        cell.infoText.draw(ctx)
                     run.key = null
                 }
                 cell.infoText.text = ''
@@ -758,7 +762,7 @@ class Grid extends SpritesGroup {
     }
     // drawCellText without debug or logic texts: only infoTexts draw, and only setInfoText sets
     // one, so the cells it noted are the only ones to visit (in the same order, same rules).
-    drawInfoTexts(ctx, range) {
+    drawInfoTexts(ctx, range, placed = null) {
         if (!this.infoTextCells.size)
             return
         const h = this.arr[0].length
@@ -770,7 +774,7 @@ class Grid extends SpritesGroup {
             if (cell.building.isMapEdge || (isFogOfWar && !this.fogOfWar[i][j] && !fogShowsPortalPreview(cell.building)))
                 continue
             // A level-of-detail frame draws no cell text (TASK-1375); it is cleared as a drawn one is.
-            if (cell.infoText.text != '' && !this.lod)
+            if (cell.infoText.text != '' && !this.lod && !placed?.(index, cell.infoText))
                 cell.infoText.draw(ctx)
             cell.infoText.text = ''
             this.infoTextCells.delete(index)
@@ -11678,7 +11682,9 @@ class Grid extends SpritesGroup {
         this.drawLoadingCells(ctx)
         if (this.showChanceOfWinning)
             this.drawChanceOfWinningText(ctx)
-        this.drawCellText(ctx)
+        // TASK-1765: while the camera moves the outlined cell texts are the GPU canvas's (gpuRenderer.placeText); at rest here.
+        const texts = gpuRenderer.beginTexts(this, ctx)
+        this.drawCellText(ctx, this.drawRange(ctx), texts && ((index, text) => gpuRenderer.placeText(texts, index, text)))
         attackBorder.draw(ctx)
         border.draw(ctx)
         this.lod = false

@@ -2485,7 +2485,7 @@ const atmosphericLighting = {
     prewarmOwnedTiles() {
         if (this.ownedTilesQueued) return
         this.ownedTilesQueued = true
-        setTimeout(() => {
+        const run = () => {
             this.ownedTilesQueued = false
             const tiles = this.ownedTiles
             if (!tiles || tiles.radius !== basis.r) return
@@ -2502,11 +2502,9 @@ const atmosphericLighting = {
             // frames and the surface cache's build make the tiles they need meanwhile); tried again later.
             const quiet = typeof Grid !== 'undefined' && Grid.cameraBusy?.()
             if (quiet) {
+                // (TASK-1765: this timer again, not a call queueing another one each time)
                 this.ownedTilesQueued = true
-                setTimeout(() => {
-                    this.ownedTilesQueued = false
-                    this.prewarmOwnedTiles()
-                }, 50)
+                setTimeout(run, 50)
                 return
             }
             const start = performance.now()
@@ -2520,7 +2518,8 @@ const atmosphericLighting = {
                 piece = performance.now() - begin
             } while (!quiet && performance.now() - start + piece < this.OWNED_PREWARM_MS)
             this.prewarmOwnedTiles()
-        })
+        }
+        setTimeout(run)
     },
     // The owned tile colours of every player holding a cell on the board, suburb and not: only a
     // player on the board can own a cell later (captures and suburbs come from its own units and towns).

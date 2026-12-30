@@ -466,6 +466,15 @@ class SpriteCache {
         if (!queue.length)
             return
         SpriteCache.queue = []
+        // TASK-1765: a moving frame of the GPU renderer builds none (its cell texts are GPU sprites, gpuRenderer.placeText; a
+        // sprite queued at rest or at the zoom scale before is not drawn again): dropped, queued again when missed at rest.
+        if (SpriteCache.moving && typeof gpuRenderer !== 'undefined' && gpuRenderer.groundOn()) {
+            for (const {map, key} of queue)
+                if (map.get(key) === SpriteCache.PENDING)
+                    map.delete(key)
+            SpriteCache.stats.dropped += queue.length
+            return
+        }
         for (const job of queue)
             SpriteCache.build(job)
     }
