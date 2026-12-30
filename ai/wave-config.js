@@ -26,10 +26,10 @@ const COOP_TYPED_WAVE_SCHEDULE = Object.freeze({
     melee: [[4, 'imp'], [12, 'clawling']],
     ranged: [[4, 'spitter']],
     siege: [[16, 'bombard'], [32, 'mortar']],
-    heavy: [[20, 'bulwark']],
+    heavy: [[24, 'bulwark']],
     cavalry: [[16, 'ravager'], [24, 'hound']],
     chaos: [[28, 'demonLord']],
-    mage: [[20, 'hexcaster'], [36, 'demonQueen']],
+    mage: [[24, 'hexcaster'], [36, 'demonQueen']],
     brute: [[16, 'brute']],
     ember: [[16, 'emberArcher']]
   }).map(([category, steps]) => [category,

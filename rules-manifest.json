@@ -1,7 +1,7 @@
 {
   "format": 1,
   "algorithm": "sha256(path NUL bytes NUL ...)",
-  "rulesVersion": "877d6dbc6b6a29e8821d05c17e2cb0d22537a22203c1903c1224c46745df8ff2",
+  "rulesVersion": "a03eabed3e6b095cfa363b042784d3dc4ff9579da5df2b6b1a8430f2b5a3e427",
   "scripts": [
     {
       "path": "options/assert.js",
@@ -480,7 +480,7 @@
     },
     {
       "path": "ai/wave-config.js",
-      "sha256": "9f8ae3b8db079222be8ac5f618f4e643658ca0636e40955d4c426c8f806e94d7",
+      "sha256": "93833b86c84c42993963c11793987af530ec831db4c18ff3a792a6fcfef02753",
       "bytes": 4634
     },
     {
