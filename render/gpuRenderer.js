@@ -59,6 +59,7 @@ const gpuRenderer = {
             return this.fail(e)
         }
         if (this.app.ticker) this.app.ticker.stop()
+        this.makeEntityBatch()
         this.canvas = view
         this.world = new PIXI.Container()
         this.app.stage.addChild(this.world)
@@ -204,7 +205,8 @@ const gpuRenderer = {
     // cells are drawn here and the frame's Canvas 2D part (render/draw.js drawGpuBoard) draws no ground: no surface cache, lit
     // tiles or levels are built or drawn; it draws the sky, the slab's shadow, underlay and sides (TASK-1752: on the background
     // canvas under this one; the cells' outline edges antialiased by the ground shader's cover()), then the overlays.
-    // The cells are meshes in the world container (the camera a container transform), one per texture: each cell a hexagon
+    // The cells are meshes in the world container (the camera a container transform), one per GROUND_TEXTURES textures
+    // (TASK-1764: a mesh, so a draw call, per texture before: 45 a frame on a 6-player board): each cell a hexagon
     // whose pixels the ground shader (GROUND_FRAGMENT) paints as the Canvas 2D draw does (Grid.drawHexagons,
     // atmosphericLighting.drawGrout / drawTile): the grout fill, its core line, the lit lower lip (shifted down across the gap,
     // the lips of the cells above too) and at a distant zoom the dark joints (TILE.trim.far), then the cell's inset tile
@@ -379,7 +381,7 @@ const gpuRenderer = {
                 }
                 u.uLightOn = light ? 1 : 0
                 u.uScale = scale
-                u.uEdge = this.tileEdge(mesh.__source, scale)
+                mesh.__sources.forEach((source, k) => { u.uTileB[2 * k + 1] = this.tileEdge(source, scale) })
                 u.uShrink = 1 - T.trim.far.shrink * k
                 u.uFar = T.trim.far.alpha * k
             }
@@ -406,10 +408,16 @@ const gpuRenderer = {
         attribute float aAbove;
         attribute float aLit;
         attribute float aOpen;
+        attribute float aTile;
         uniform mat3 projectionMatrix;
         uniform mat3 translationMatrix;
         uniform float uRadius;
         uniform float uScale;
+        uniform vec4 uTileA[%count%];
+        uniform vec2 uTileB[%count%];
+        varying float vTile;
+        varying vec4 vTileA;
+        varying vec2 vTileB;
         varying vec2 vOffset;
         varying float vAbove;
         varying vec2 vWorld;
@@ -425,28 +433,42 @@ const gpuRenderer = {
             vWorld = aCenter + d;
             vLit = aLit;
             vOpen = aOpen;
+            vTile = aTile;
+            vTileA = uTileA[int(aTile + 0.5)];
+            vTileB = uTileB[int(aTile + 0.5)];
         }`,
+    // TASK-1764: the ground's textures drawn by one mesh (at most 14: with the light's two, the 16 texture units every WebGL
+    // device has). More make fewer draw calls (7: 7 for 45 textures; 14: 4) and a longer pick at every pixel.
+    GROUND_TEXTURES: 7,
+    // The ground's shaders for a mesh of n textures: a cell's parameters (uTileA: the hexagon's centre in its texture and the
+    // texture's size, uTileB: its pixels per world unit and its edge) and its texture picked by the cell's index (aTile). The
+    // texture is sampled at one place of the fragment shader: a software renderer runs every branch (28 samples a pixel with
+    // two places: the ground 1.6 times as slow on SwiftShader).
+    groundShader(n, uniforms) {
+        let sample = ''
+        for (let k = 0; k < n; ++k) sample += (k ? 'else ' : '') + (k < n - 1 ? `if (vTile < ${k}.5) ` : '') + `t = texture2D(uTile${k}, uv, uLodBias);\n`
+        const samplers = Array.from({length: n}, (_, k) => `uniform sampler2D uTile${k};\n`).join('')
+        return PIXI.Shader.from(this.GROUND_VERTEX.replace(/%count%/g, n),
+            'precision highp float;\n' + samplers + this.GROUND_FRAGMENT.replace('%sample%', sample), uniforms)
+    },
     GROUND_FRAGMENT: `
-        precision highp float;
+        varying float vTile;
+        varying vec4 vTileA;
+        varying vec2 vTileB;
         varying vec2 vOffset;
         varying float vAbove;
         varying vec2 vWorld;
         varying float vLit;
         varying float vOpen;
-        uniform sampler2D uSampler;
         uniform sampler2D uLightMap;
         uniform sampler2D uLightGain;
         uniform vec4 uLightRect;
         uniform float uLightOn;
-        uniform vec2 uTexCenter;
-        uniform vec2 uTexSize;
-        uniform float uTexScale;
         uniform float uLodBias;
         uniform float uScale;
         uniform float uRadius;
         uniform float uTileRadius;
         uniform float uShrink;
-        uniform float uEdge;
         uniform float uFar;
         uniform float uFog;
         uniform vec3 uGrout;
@@ -487,9 +509,12 @@ const gpuRenderer = {
         void main() {
             vec2 d = vOffset;
             float cov = cover(d);
+            // The cell's texture at the pixel (a fog variant: not shrunk at a distant zoom).
+            vec2 uv = (vTileA.xy + d / (uFog > 0.5 ? 1.0 : uShrink) * vTileB.x) / vTileA.zw;
+            vec4 t;
+            %sample%
             if (uFog > 0.5) {
                 // A fogged cell: its dark grout hexagon (1.02 r: the geometry) under the fog variant (premultiplied over).
-                vec4 t = texture2D(uSampler, (uTexCenter + d * uTexScale) / uTexSize, uLodBias);
                 gl_FragColor = vec4(t.rgb + uGrout * (1.0 - t.a), 1.0) * cov;
                 return;
             }
@@ -507,13 +532,10 @@ const gpuRenderer = {
             col = mix(col, uLip, uLipAlpha * lip);
             col = mix(col, uFarColor, uFar * band(e, uWidths.z));
             // The inset tile (atmosphericLighting.drawTile), shrunk at a distant zoom; its texture unpremultiplied.
-            // Its edge ramps over uEdge device pixels: the Canvas 2D draw samples the tile's raster (its clip antialiased over a
+            // Its edge ramps over vTileB.y device pixels (tileEdge): the Canvas 2D draw samples the tile's raster (its clip antialiased over a
             // raster pixel) at each pixel's centre, so its edge is about a raster pixel wide (TILE_EDGE_TEXELS), not a pixel.
-            float tileCover = clamp(0.5 - (hexD(d) - uTileRadius * uShrink * H) * uScale / uEdge, 0.0, 1.0);
-            if (tileCover > 0.0) {
-                vec4 t = texture2D(uSampler, (uTexCenter + d / uShrink * uTexScale) / uTexSize, uLodBias);
-                col = mix(col, t.rgb / max(t.a, 0.0001), tileCover);
-            }
+            float tileCover = clamp(0.5 - (hexD(d) - uTileRadius * uShrink * H) * uScale / vTileB.y, 0.0, 1.0);
+            col = mix(col, t.rgb / max(t.a, 0.0001), tileCover);
             // TASK-1751: the light (atmosphericLighting.bake / draw) on a stone cell (vLit: neutral, in view): the light map
             // multiplied, then its gain colour-dodged (base / (1 - gain)), both read at the pixel's world point.
             if (uLightOn > 0.5 && vLit > 0.5) {
@@ -524,8 +546,9 @@ const gpuRenderer = {
             }
             gl_FragColor = vec4(col * cov, cov);
         }`,
-    // container's meshes for list (cells with a source canvas), one per source: each cell a hexagon (aCorner: the unit
-    // corner, aCenter: the cell's centre, aAbove: which of the cells above it are in the grout), fog: the fog's cells.
+    // container's meshes for list (cells with a source canvas), one per GROUND_TEXTURES sources: each cell a hexagon (aCorner:
+    // the unit corner, aCenter: the cell's centre, aAbove: which of the cells above it are in the grout, aTile: its source's
+    // index in the mesh), the cells source by source; fog: the fog's cells.
     buildGround(g, container, list, fog, used) {
         for (const child of container.removeChildren()) child.destroy()
         const groups = new Map(), drawn = new Set()
@@ -551,10 +574,11 @@ const gpuRenderer = {
         }
         const normals = [[0, -1], [h, -0.5], [h, 0.5], [0, 1], [-h, 0.5], [-h, -0.5]]
         const radius = fog ? 1.02 : 1
-        for (const [source, cells] of groups) {
-            used.add(source)
-            const texture = this.groundTexture(source)
-            const corner = [], push = [], centre = [], flags = [], lit = [], openFlags = [], index = []
+        const every = [...groups]
+        for (let at = 0; at < every.length; at += this.GROUND_TEXTURES) {
+            const part = every.slice(at, at + this.GROUND_TEXTURES), sources = part.map(([source]) => source)
+            const corner = [], push = [], centre = [], flags = [], lit = [], openFlags = [], tiles = [], index = []
+            let tile = 0
             let openBits = 0
             const vertex = (c, k, q, nx, ny, a) => {
                 corner.push(corners[q][0] * k, corners[q][1] * k)
@@ -563,9 +587,12 @@ const gpuRenderer = {
                 flags.push(a)
                 lit.push(c.kind === 'neutral' ? 1 : 0)
                 openFlags.push(openBits)
+                tiles.push(tile)
                 return flags.length - 1
             }
-            for (const c of cells) {
+            for (const source of sources) used.add(source)
+            for (const [k, c] of part.flatMap(([, cells], k) => cells.map(c => [k, c]))) {
+                tile = k
                 const a = fog ? 0 : above(c)
                 const open = [0, 1, 2, 3, 4, 5].map(q => !all.has(across(c, q).join(',')))
                 openBits = open.reduce((bits, o, q) => bits + (o ? 1 << q : 0), 0)
@@ -592,19 +619,20 @@ const gpuRenderer = {
                 .addAttribute('aAbove', new Float32Array(flags), 1)
                 .addAttribute('aLit', new Float32Array(lit), 1)
                 .addAttribute('aOpen', new Float32Array(openFlags), 1)
+                .addAttribute('aTile', new Float32Array(tiles), 1)
                 .addIndex(n > 65535 ? new Uint32Array(index) : new Uint16Array(index))
-            const scale = source.rasterScale || T.rasterScale
-            const shader = PIXI.Shader.from(this.GROUND_VERTEX, this.GROUND_FRAGMENT, {
-                uSampler: texture, uTexCenter: [source.cx ?? source.width / 2, source.cy ?? source.height / 2],
-                uTexSize: [source.width, source.height], uTexScale: scale, uLodBias: this.GROUND_LOD_BIAS,
-                uScale: canvas.scale, uRadius: basis.r, uTileRadius: L.tileRadius(), uShrink: 1, uEdge: 1, uFar: 0, uFog: fog ? 1 : 0,
+            const shader = this.groundShader(sources.length, {
+                ...Object.fromEntries(sources.map((source, k) => ['uTile' + k, this.groundTexture(source)])),
+                uTileA: new Float32Array(sources.flatMap(s => [s.cx ?? s.width / 2, s.cy ?? s.height / 2, s.width, s.height])),
+                uTileB: new Float32Array(sources.flatMap(s => [s.rasterScale || T.rasterScale, 1])), uLodBias: this.GROUND_LOD_BIAS,
+                uScale: canvas.scale, uRadius: basis.r, uTileRadius: L.tileRadius(), uShrink: 1, uFar: 0, uFog: fog ? 1 : 0,
                 uGrout: colour(fog ? L.FOG.grout : T.grout), uShade: colour(trim.shade), uLip: colour(trim.highlight || '#000'),
                 uFarColor: colour(trim.far.color), uLipAlpha: trim.highlight ? this.cssColor(trim.highlight).alpha : 0,
                 uWidths: [trim.shade ? trim.shadeWidth * gap : 0, trim.highlightWidth * gap, trim.far.width * gap, 0],
                 uLipShift: trim.highlightShift * gap, uLightMap: PIXI.Texture.WHITE, uLightGain: PIXI.Texture.EMPTY,
                 uLightRect: [0, 0, 1, 1], uLightOn: 0, uCellRadius: radius * basis.r})
             const mesh = new PIXI.Mesh(geometry, shader)
-            mesh.__source = source
+            mesh.__sources = sources
             container.addChild(mesh)
             ++this.groundWork.meshes
         }
@@ -1284,7 +1312,7 @@ const gpuRenderer = {
     },
     // TASK-1763: A RETAINED BAR OF PLAIN BOXES (a HealthBar or Bar whose rects are square-cornered and unlit:
     // Rect.draw's fill of the box, then its stroke, round joins and caps, as the main context's lines are: draw.js) recorded as
-    // one op of its boxes (world coordinates, colours) and drawn by BAR_FRAGMENT at the camera of each frame, each pixel's cover
+    // one op of its boxes (world coordinates, colours) and drawn by BAR_FRAGMENT's barColor at the camera of each frame, its cover
     // as Chromium's software Canvas 2D (Skia) rasterizes Rect.draw's path: the fill's exact area; the stroke, when wider than a
     // device pixel, sampled on 4 sub-scanlines a pixel with each one's exact x cover (Skia's supersampled path scan), else as
     // a hairline whose alpha is its width (Skia draws such thin AA strokes so); the stroke composited over the fill. The bar
@@ -1328,65 +1356,171 @@ const gpuRenderer = {
         this.barColors.set(css, v)
         return v
     },
-    // The mesh of a bar op: a quad per box (the box grown by its half line width, and by 1.5 device pixels in the vertex
-    // shader), each vertex carrying the box, the half width and the colours; its transform the op's (the caller's).
-    barMesh(op) {
-        const n = op.bar.length, rect = new Float32Array(n * 16), half = new Float32Array(n * 4), corner = new Float32Array(n * 8),
-            fill = new Float32Array(n * 16), stroke = new Float32Array(n * 16), mark = new Float32Array(n * 16), index = new Uint16Array(n * 6)
-        op.bar.forEach((b, k) => {
-            for (let v = 0; v < 4; ++v) {
-                rect.set([b.x0, b.y0, b.x1, b.y1], (k * 4 + v) * 4)
-                half[k * 4 + v] = b.h
-                corner.set([v === 1 || v === 2 ? 1 : 0, v >= 2 ? 1 : 0], (k * 4 + v) * 2)
-                fill.set(b.fill || [0, 0, 0, 0], (k * 4 + v) * 4)
-                stroke.set(b.stroke || [0, 0, 0, 0], (k * 4 + v) * 4)
-                mark.set(b.mark || [0, 0, 0, 0], (k * 4 + v) * 4)
+    // TASK-1764 (THE ENTITY BATCH). The entity layers' sprites and bars drawn by one Pixi batch renderer (a BatchRenderer with
+    // ENTITY_VERTEX, ENTITY_FRAGMENT and six more numbers a vertex), so a bar between two sprites ends no draw call (each bar was
+    // a mesh, a draw call of its own: 54-85 a frame). A vertex: its device position, uv, colour (a sprite's tint and alpha; a
+    // bar's fill), texture index (-1: a bar) and aRect (a sprite: the uv box its samples are clamped to, its image's in an atlas
+    // page: entityTexture; a bar: its box in device pixels), aStroke and aMark (a bar's colours).
+    ENTITY_VERTEX_SIZE: 12,
+    // The textures a draw call picks from: the images are in a page or two, the others are the baked looks and rasters of live
+    // parts (more of those: another draw call). Pixi's 32 make its fragment shader pick among 32 at every pixel.
+    ENTITY_TEXTURES: 4,
+    makeEntityBatch() {
+        const renderer = this.app.renderer, size = this.ENTITY_VERTEX_SIZE, textures = this.ENTITY_TEXTURES, F = PIXI.TYPES.FLOAT, B = PIXI.TYPES.UNSIGNED_BYTE
+        class EntityBatch extends PIXI.BatchRenderer {
+            contextChange() {
+                super.contextChange()
+                this.maxTextures = Math.min(this.maxTextures, textures)
+                this._shader = this.shaderGenerator.generateShader(this.maxTextures)
+                this._tempBoundTextures = []
+                this.initFlushBuffers()
             }
-            index.set([0, 1, 2, 0, 2, 3].map(i => k * 4 + i), k * 6)
-        })
-        const geometry = new PIXI.Geometry().addAttribute('aRect', rect, 4).addAttribute('aHalf', half, 1).addAttribute('aCorner', corner, 2)
-            .addAttribute('aFill', fill, 4).addAttribute('aStroke', stroke, 4).addAttribute('aMark', mark, 4).addIndex(index)
-        const shader = this.barShader || (this.barShader = PIXI.Shader.from(this.BAR_VERTEX, this.BAR_FRAGMENT, {}))
-        const mesh = new PIXI.Mesh(geometry, shader)
-        mesh.blendMode = PIXI.BLEND_MODES.NORMAL
-        return mesh
+            packInterleavedGeometry(element, attributes, indexBuffer, aIndex, iIndex) {
+                const {uint32View: u32, float32View: f32} = attributes, first = aIndex / size, {uvs, indices, vertexData} = element
+                const base = element._texture.baseTexture, bar = element.bar
+                const colour = bar ? 0 : PIXI.Color.shared.setValue(element._tintRGB).toPremultiplied(Math.min(element.worldAlpha, 1), base.alphaMode > 0)
+                const box = base.__pageBoxes && base.__pageBoxes.get(element._texture)
+                for (let k = 0; k < vertexData.length; k += 2) {
+                    f32[aIndex] = vertexData[k]
+                    f32[aIndex + 1] = vertexData[k + 1]
+                    f32[aIndex + 2] = uvs[k]
+                    f32[aIndex + 3] = uvs[k + 1]
+                    if (bar) {
+                        const q = k >> 3, r = q * 4
+                        u32[aIndex + 4] = bar.colours[q * 3]
+                        f32[aIndex + 5] = -1
+                        f32[aIndex + 6] = bar.rects[r]
+                        f32[aIndex + 7] = bar.rects[r + 1]
+                        f32[aIndex + 8] = bar.rects[r + 2]
+                        f32[aIndex + 9] = bar.rects[r + 3]
+                        u32[aIndex + 10] = bar.colours[q * 3 + 1]
+                        u32[aIndex + 11] = bar.colours[q * 3 + 2]
+                    }
+                    else {
+                        u32[aIndex + 4] = colour
+                        f32[aIndex + 5] = base._batchLocation
+                        f32[aIndex + 6] = box ? box[0] : 0
+                        f32[aIndex + 7] = box ? box[1] : 0
+                        f32[aIndex + 8] = box ? box[2] : 1
+                        f32[aIndex + 9] = box ? box[3] : 1
+                        u32[aIndex + 10] = 0
+                        u32[aIndex + 11] = 0
+                    }
+                    aIndex += size
+                }
+                for (let k = 0; k < indices.length; ++k) indexBuffer[iIndex++] = first + indices[k]
+            }
+        }
+        class EntityGeometry extends PIXI.Geometry {
+            constructor() {
+                super()
+                this._buffer = new PIXI.Buffer(null, false, false)
+                this._indexBuffer = new PIXI.Buffer(null, false, true)
+                this.addAttribute('aVertexPosition', this._buffer, 2, false, F).addAttribute('aTextureCoord', this._buffer, 2, false, F)
+                    .addAttribute('aColor', this._buffer, 4, true, B).addAttribute('aTextureId', this._buffer, 1, false, F)
+                    .addAttribute('aRect', this._buffer, 4, false, F).addAttribute('aStroke', this._buffer, 4, true, B)
+                    .addAttribute('aMark', this._buffer, 4, true, B).addIndex(this._indexBuffer)
+            }
+        }
+        // imageBatch: the buildings' and the bloom's sprites (most of the entities' pixels, never a bar among them) without the
+        // bars' part of the shader, which a software renderer runs at every pixel; entityBatch: the units layer, bars and sprites.
+        for (const [name, bars] of [['imageBatch', false], ['entityBatch', true]]) {
+            const batch = new EntityBatch(renderer)
+            batch.geometryClass = EntityGeometry
+            batch.vertexSize = size
+            batch.setShaderGenerator({vertex: this.ENTITY_VERTEX, fragment: this.ENTITY_FRAGMENT + (bars ? this.BAR_FRAGMENT : this.IMAGE_MAIN)})
+            batch.contextChange()
+            renderer.plugins[name] = batch
+        }
     },
-    BAR_VERTEX: `
+    // A sprite of layer 'buildings', 'bloom' or another (the units').
+    entitySprite(layer) {
+        const sprite = new PIXI.Sprite()
+        sprite.pluginName = layer === 'buildings' || layer === 'bloom' ? 'imageBatch' : 'entityBatch'
+        return sprite
+    },
+    // A bar op's display object: a quad per box (the box grown by its half line width and 1.5 device pixels), put into the
+    // entity batch at the camera of each frame; its transform the op's (the caller's).
+    barObject(op) {
+        const n = op.bar.length, rects = new Float32Array(n * 4), colours = new Uint32Array(n * 3), indices = new Uint16Array(n * 6)
+        const byte = v => Math.round(v * 255), pack = c => c ? (byte(c[0]) | byte(c[1]) << 8 | byte(c[2]) << 16 | byte(c[3]) << 24) >>> 0 : 0
+        op.bar.forEach((b, k) => {
+            colours.set([pack(b.fill), pack(b.stroke), pack(b.mark)], k * 3)
+            indices.set([0, 1, 2, 0, 2, 3].map(i => k * 4 + i), k * 6)
+        })
+        const element = {_texture: PIXI.Texture.WHITE, vertexData: new Float32Array(n * 8), uvs: new Float32Array(n * 8), indices,
+            blendMode: PIXI.BLEND_MODES.NORMAL, worldAlpha: 1, bar: {rects, colours}}
+        const object = new PIXI.Container(), f = Math.fround
+        object._render = renderer => {
+            const t = object.worldTransform, a = f(t.a), d = f(t.d), tx = f(t.tx), ty = f(t.ty), {vertexData: v, uvs} = element
+            op.bar.forEach((b, k) => {
+                const X0 = f(f(a * f(b.x0)) + tx), X1 = f(f(a * f(b.x1)) + tx), Y0 = f(f(d * f(b.y0)) + ty), Y1 = f(f(d * f(b.y1)) + ty)
+                const x0 = Math.min(X0, X1), x1 = Math.max(X0, X1), y0 = Math.min(Y0, Y1), y1 = Math.max(Y0, Y1)
+                const h = b.h * Math.abs(a), g = h + 1.5
+                rects[k * 4] = x0; rects[k * 4 + 1] = y0; rects[k * 4 + 2] = x1; rects[k * 4 + 3] = y1
+                v[k * 8] = x0 - g; v[k * 8 + 1] = y0 - g; v[k * 8 + 2] = x1 + g; v[k * 8 + 3] = y0 - g
+                v[k * 8 + 4] = x1 + g; v[k * 8 + 5] = y1 + g; v[k * 8 + 6] = x0 - g; v[k * 8 + 7] = y1 + g
+                // (the uv of a bar's vertex: the half line width in device pixels)
+                for (let q = 0; q < 8; q += 2) uvs[k * 8 + q] = h
+            })
+            const plugin = renderer.plugins.entityBatch
+            renderer.batch.setObjectRenderer(plugin)
+            plugin.render(element)
+        }
+        return object
+    },
+    ENTITY_VERTEX: `
         precision highp float;
+        attribute vec2 aVertexPosition;
+        attribute vec2 aTextureCoord;
+        attribute vec4 aColor;
+        attribute float aTextureId;
         attribute vec4 aRect;
-        attribute float aHalf;
-        attribute vec2 aCorner;
-        attribute vec4 aFill;
         attribute vec4 aStroke;
         attribute vec4 aMark;
         uniform mat3 projectionMatrix;
         uniform mat3 translationMatrix;
+        uniform vec4 tint;
+        varying vec2 vTextureCoord;
+        varying vec4 vColor;
+        varying float vTextureId;
         varying vec2 vDev;
         varying vec4 vRect;
-        varying float vHalf;
-        varying vec4 vFill;
         varying vec4 vStroke;
         varying vec4 vMark;
         void main() {
-            vec2 p0 = (translationMatrix * vec3(aRect.xy, 1.0)).xy, p1 = (translationMatrix * vec3(aRect.zw, 1.0)).xy;
-            float k = translationMatrix[0][0];
-            vRect = vec4(min(p0, p1), max(p0, p1));
-            vHalf = aHalf * abs(k);
-            vec2 grow = vec2(vHalf + 1.5);
-            vDev = mix(vRect.xy - grow, vRect.zw + grow, aCorner);
-            vFill = aFill;
+            gl_Position = vec4((projectionMatrix * translationMatrix * vec3(aVertexPosition, 1.0)).xy, 0.0, 1.0);
+            vTextureCoord = aTextureCoord;
+            vTextureId = aTextureId;
+            vColor = aColor * tint;
+            vDev = aVertexPosition;
+            vRect = aRect;
             vStroke = aStroke;
             vMark = aMark;
-            gl_Position = vec4((projectionMatrix * vec3(vDev, 1.0)).xy, 0.0, 1.0);
         }`,
-    BAR_FRAGMENT: `
+    // A sprite: its texture (%forloop%: Pixi's pick by vTextureId, sampled at vTextureCoord, here the clamped uv) times its
+    // colour. A bar (vTextureId -1): barOp's boxes.
+    ENTITY_FRAGMENT: `
         precision highp float;
+        varying vec2 vTextureCoord;
+        varying vec4 vColor;
+        varying float vTextureId;
         varying vec2 vDev;
         varying vec4 vRect;
-        varying float vHalf;
-        varying vec4 vFill;
         varying vec4 vStroke;
         varying vec4 vMark;
+        uniform sampler2D uSamplers[%count%];
+        vec4 spriteColor(vec2 vTextureCoord) {
+            vec4 color;
+            %forloop%
+            return color * vColor;
+        }`,
+    IMAGE_MAIN: `
+        void main() {
+            gl_FragColor = spriteColor(clamp(vTextureCoord, vRect.xy, vRect.zw));
+        }`,
+    // The bars' functions and the main of the units layer's batch.
+    BAR_FRAGMENT: `
         float span(float a0, float a1, float p) { return clamp(min(a1, p + 0.5) - max(a0, p - 0.5), 0.0, 1.0); }
         float box(vec4 r, vec2 p) { return r.z > r.x && r.w > r.y ? span(r.x, r.z, p.x) * span(r.y, r.w, p.y) : 0.0; }
         // The stroke's cover as Skia's supersampled path scan gives it: 4 sub-scanlines a pixel (at their centres), on each the
@@ -1478,24 +1612,28 @@ const gpuRenderer = {
             area += vec2(lineArea(vec2(cx - o.x, y0), vec2(cx - o.x, y1)), lineArea(vec2(cx - mx, y0), vec2(cx - mx, y1)));
             return min(1.0, abs(area.x) + abs(area.y)) * clip;
         }
-        void main() {
+        vec4 barColor() {
             // (the pixel's centre: the interpolated device position is off by up to ~0.01 px at these magnitudes, enough to flip
             // a sub-scanline sample at a knife edge; snapped, it is exact)
             vec2 p = floor(vDev) + 0.5;
             vec4 r = vRect;
-            float h = vHalf;
+            float h = vTextureCoord.x;
             float f = box(r, p);
             float s = 0.0;
             if (h > 0.0 && vStroke.a > 0.0) s = clamp(2.0 * h <= 1.0 ? hairCover(r, 2.0 * h, p) : strokeCover(r, h, p), 0.0, 1.0);
-            float fa = f * vFill.a, sa = s * vStroke.a;
-            vec3 col = vStroke.rgb * sa + vFill.rgb * fa * (1.0 - sa);
+            float fa = f * vColor.a, sa = s * vStroke.a;
+            vec3 col = vStroke.rgb * sa + vColor.rgb * fa * (1.0 - sa);
             float al = sa + fa * (1.0 - sa);
             if (vMark.a > 0.0) {
                 float ma = clamp(heartCover(r, h, p), 0.0, 1.0) * vMark.a;
                 col = vMark.rgb * ma + col * (1.0 - ma);
                 al = ma + al * (1.0 - ma);
             }
-            gl_FragColor = vec4(col, al);
+            return vec4(col, al);
+        }
+        void main() {
+            if (vTextureId < -0.5) gl_FragColor = barColor();
+            else gl_FragColor = spriteColor(clamp(vTextureCoord, vRect.xy, vRect.zw));
         }`,
     // The scratch canvas's calls since the last sprite: one sprite of their device box, copied out (a raster slot).
     flushVector(rec) {
@@ -1538,8 +1676,74 @@ const gpuRenderer = {
     entityBases: new Map(),
     entityFrame: 0,
     ENTITY_TEXTURE_AGE: 600,
-    // The texture of an image op: its source's base texture (uploaded once per source and size, again on a new contentVersion or,
-    // volatile, once a frame) and a frame of its source rectangle.
+    // TASK-1764 (ATLAS PAGES). The entity images (building and unit bodies, the lamps' shades and glows: canvases of 227 and 513
+    // pixels) packed into pages of ATLAS_SIZE squared, one base texture a page, each image a rectangle of it uploaded there
+    // (texSubImage2D: again when its contentVersion changes, all of them into a page's new GL texture). Samples are clamped to the
+    // image's outermost texel centres (the entity batch's aRect), as a texture of its own clamps them, so no gutter is needed.
+    // Not in a page: a source that is no canvas, a baked look (mipmapped), an effect's canvas (volatile: drawn again each
+    // frame), a source over ATLAS_MAX_SIDE. A dropped image's rectangle is free again; an empty page is destroyed.
+    ATLAS_SIZE: 2048,
+    ATLAS_MAX_SIDE: 1024,
+    atlasPages: [],
+    atlasSlot(source, w, h) {
+        let page, at = -1, best = Infinity
+        for (const p of this.atlasPages) p.free.forEach((r, k) => {
+            const spare = Math.min(r.w - w, r.h - h)
+            if (r.w >= w && r.h >= h && spare < best) best = spare, page = p, at = k
+        })
+        if (!page) {
+            const S = this.ATLAS_SIZE
+            page = {free: [{x: 0, y: 0, w: S, h: S}], slots: new Set(), pending: new Set(), base: null}
+            page.base = new PIXI.BaseTexture(this.atlasResource(page), {mipmap: PIXI.MIPMAP_MODES.OFF, scaleMode: PIXI.SCALE_MODES.LINEAR,
+                wrapMode: PIXI.WRAP_MODES.CLAMP, alphaMode: PIXI.ALPHA_MODES.UNPACK})
+            page.base.__pageBoxes = new WeakMap()
+            this.atlasPages.push(page)
+            at = 0
+        }
+        // The rectangle cut out of a free one, the rest of which is split along its shorter side left.
+        const r = page.free.splice(at, 1)[0], across = r.w - w < r.h - h
+        if (r.w > w) page.free.push({x: r.x + w, y: r.y, w: r.w - w, h: across ? h : r.h})
+        if (r.h > h) page.free.push({x: r.x, y: r.y + h, w: across ? r.w : w, h: r.h - h})
+        const slot = {page, source, x: r.x, y: r.y, w, h}
+        page.slots.add(slot)
+        return slot
+    },
+    atlasUpload(slot) {
+        slot.page.pending.add(slot)
+        slot.page.base.update()
+    },
+    atlasFree(slot) {
+        const page = slot.page
+        page.slots.delete(slot)
+        page.pending.delete(slot)
+        page.free.push({x: slot.x, y: slot.y, w: slot.w, h: slot.h})
+        if (page.slots.size) return
+        this.atlasPages.splice(this.atlasPages.indexOf(page), 1)
+        page.base.destroy()
+    },
+    // A page's Pixi resource: its GL texture made empty at the page's size, then the images not in it yet uploaded.
+    atlasResource(page) {
+        const S = this.ATLAS_SIZE
+        class AtlasResource extends PIXI.Resource {
+            constructor() { super(S, S) }
+            upload(renderer, base, glTexture) {
+                const gl = renderer.gl
+                gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true)
+                let slots = page.pending
+                if (glTexture.width !== S || glTexture.height !== S) {
+                    glTexture.width = glTexture.height = S
+                    gl.texImage2D(base.target, 0, glTexture.internalFormat, S, S, 0, base.format, glTexture.type, null)
+                    slots = page.slots
+                }
+                for (const s of slots) gl.texSubImage2D(base.target, 0, s.x, s.y, base.format, glTexture.type, s.source)
+                page.pending.clear()
+                return true
+            }
+        }
+        return new AtlasResource()
+    },
+    // The texture of an image op: its source's rectangle of an atlas page, or the source's own base texture (uploaded once per
+    // source and size, again on a new contentVersion or, volatile, once a frame), and a frame of its source rectangle.
     entityTexture(op) {
         const source = op.source, W = this.entityWork, frame = this.entityFrame
         const w = source.videoWidth || source.naturalWidth || source.width, h = source.videoHeight || source.naturalHeight || source.height
@@ -1549,27 +1753,36 @@ const gpuRenderer = {
             e = null
         }
         if (!e) {
+            const paged = !op.volatile && !source.__gpuBaked && w <= this.ATLAS_MAX_SIDE && h <= this.ATLAS_MAX_SIDE &&
+                typeof HTMLCanvasElement !== 'undefined' && source instanceof HTMLCanvasElement
+            const slot = paged ? this.atlasSlot(source, w, h) : null
             // Bilinear, no mipmaps: as Canvas 2D's drawImage samples (imageSmoothingQuality 'low'). TASK-1763: a baked look
             // (bakeShape: painted at the closest zoom's scale, drawn smaller at every other) mipmapped.
-            const base = new PIXI.BaseTexture(source, {mipmap: source.__gpuBaked ? PIXI.MIPMAP_MODES.ON : PIXI.MIPMAP_MODES.OFF, scaleMode: PIXI.SCALE_MODES.LINEAR})
-            this.entityBases.set(source, e = {base, w, h, version: source.contentVersion, frames: new Map(), updated: frame})
+            const base = slot ? slot.page.base :
+                new PIXI.BaseTexture(source, {mipmap: source.__gpuBaked ? PIXI.MIPMAP_MODES.ON : PIXI.MIPMAP_MODES.OFF, scaleMode: PIXI.SCALE_MODES.LINEAR})
+            if (slot) this.atlasUpload(slot)
+            this.entityBases.set(source, e = {base, slot, w, h, version: source.contentVersion, frames: new Map(), updated: frame})
             ++W.uploads
         }
-        else if (e.version !== source.contentVersion || op.volatile && !op.baked && e.updated !== frame) {
-            e.base.update()
-            e.version = source.contentVersion
-            e.updated = frame
-            ++W.reuploads
-        }
+        else if (e.version !== source.contentVersion || op.volatile && !op.baked && e.updated !== frame) this.reuploadEntity(source, e)
         e.used = frame
         const key = op.sx + ',' + op.sy + ',' + op.sw + ',' + op.sh
         let texture = e.frames.get(key)
         if (!texture) {
-            texture = op.sx === 0 && op.sy === 0 && op.sw === w && op.sh === h ? new PIXI.Texture(e.base) :
-                new PIXI.Texture(e.base, new PIXI.Rectangle(op.sx, op.sy, op.sw, op.sh))
+            const s = e.slot, S = this.ATLAS_SIZE
+            texture = !s && op.sx === 0 && op.sy === 0 && op.sw === w && op.sh === h ? new PIXI.Texture(e.base) :
+                new PIXI.Texture(e.base, new PIXI.Rectangle(op.sx + (s ? s.x : 0), op.sy + (s ? s.y : 0), op.sw, op.sh))
+            if (s) e.base.__pageBoxes.set(texture, [(s.x + 0.5) / S, (s.y + 0.5) / S, (s.x + w - 0.5) / S, (s.y + h - 0.5) / S])
             e.frames.set(key, texture)
         }
         return texture
+    },
+    reuploadEntity(source, e) {
+        if (e.slot) this.atlasUpload(e.slot)
+        else e.base.update()
+        e.version = source.contentVersion
+        e.updated = this.entityFrame
+        ++this.entityWork.reuploads
     },
     dropEntityBase(source, e) {
         this.entityBases.delete(source)
@@ -1578,8 +1791,13 @@ const gpuRenderer = {
             e.orphan = true
             return
         }
+        this.releaseEntity(e)
+    },
+    // An entity image's textures destroyed, its own base texture or its place in its page released.
+    releaseEntity(e) {
         for (const t of e.frames.values()) t.destroy(false)
-        e.base.destroy()
+        if (e.slot) this.atlasFree(e.slot)
+        else e.base.destroy()
         ++this.entityWork.released
     },
     // The layers (made once): the buildings' container (rendered into buildingTexture), the lit quad that draws it, the bloom's
@@ -1669,7 +1887,7 @@ const gpuRenderer = {
         let ops = 0
         for (const name of this.ENTITY_SEGMENTS) {
             const list = rec.segments[name]
-            this.layoutSprites(L[name], list)
+            this.layoutSprites(L[name], list, name)
             W[name === 'buildings' ? 'buildingOps' : name === 'bloom' ? 'bloomOps' : 'unitOps'] = list.length
             ops += list.length
         }
@@ -1710,14 +1928,14 @@ const gpuRenderer = {
                 if (this.entityFrame - e.used > this.ENTITY_TEXTURE_AGE && !(e.refs > 0)) this.dropEntityBase(source, e)
     },
     // container's sprites made to draw ops in order (kept from frame to frame, the extra ones hidden).
-    layoutSprites(container, ops) {
+    layoutSprites(container, ops, layer) {
         const children = container.children, matrix = this.layoutMatrix || (this.layoutMatrix = new PIXI.Matrix())
         const W = this.frameWork
         let k = 0
         for (const op of ops) {
             let sprite = children[k]
             if (!sprite) {
-                sprite = container.addChild(new PIXI.Sprite())
+                sprite = container.addChild(this.entitySprite(layer))
                 ++this.entityWork.sprites
             }
             ++k
@@ -1765,8 +1983,9 @@ const gpuRenderer = {
     // per-cell containers ordered as the passes visit the cells (board order), under world-space layer containers whose
     // transform is the camera's (retainedFrameSync): a camera move changes that transform alone, no op is recorded and no
     // sprite laid out. The bloom (all the lit lamps of the board) is one record, made again when its lamps change (checked when a
-    // cell was recorded again); its sprites are shown when their world box meets the view (each lamp's multiply and screen is a
-    // draw call of its own: the whole board's 172 drew in 19 ms a frame on SwiftShader).
+    // cell was recorded again); its sprites are shown when their world box meets the view, grouped by blend (TASK-1764:
+    // groupByBlend; each lamp's multiply and screen was a draw call of its own: the whole board's 172 drew in 19 ms a frame on
+    // SwiftShader).
     // A cell is recorded again when what it draws from changes (Grid.gpuCellValues: unitCellValues and the buildings pass's
     // inputs, compared each frame for the cells of the frame's drawRange, as unitSectorCheck compares them; an inert cell, no unit
     // and a building with no bar, production, lamp or portal, by its building, unit, fog and owner alone), and, while the
@@ -1996,7 +2215,7 @@ const gpuRenderer = {
         for (const seg of this.RETAIN_SEGMENTS) {
             const ops = segs[seg]
             if (!ops.length) continue
-            const box = this.retainedSprites(ops, cam, dx, dy, c)
+            const box = this.retainedSprites(ops, cam, dx, dy, c, seg)
             box.__cell = c
             box.visible = visible
             this.insertCellBox(roots.cells[seg], box)
@@ -2021,36 +2240,62 @@ const gpuRenderer = {
             rec.ops = saved
         }
         if (ops.length) {
-            const box = this.retainedSprites(ops, cam, 0, 0, B)
+            const box = this.retainedSprites(this.groupByBlend(ops), cam, 0, 0, B, 'bloom')
             roots.bloom.addChild(box)
             B.segs.bloom = box
         }
         S.frame.bloom = true
         ++this.retainWork.bloom
     },
+    // TASK-1764: ops (image ops) reordered so those of a blend mode follow each other (a change of blend ends a draw call: the
+    // lamps' multiply and screen by turns were two draws a lamp), the picture the same: an op goes into the first group of its
+    // blend not before the last group with an op whose visible box (its source's pixels that are not transparent, two
+    // texels round them: atmosphericLighting.cropBox; a transparent texel changes nothing in any of these blends) meets its own.
+    groupByBlend(ops) {
+        const groups = []
+        for (const op of ops) {
+            if (!op.source) return ops
+            const s = op.source, whole = op.sx === 0 && op.sy === 0 && op.sw === s.width && op.sh === s.height
+            const c = whole && typeof HTMLCanvasElement !== 'undefined' && s instanceof HTMLCanvasElement && atmosphericLighting.cropBox(s) || {x: 0, y: 0, w: op.sw, h: op.sh}
+            const m = op.m, xs = [], ys = []
+            for (const [x, y] of [[c.x, c.y], [c.x + c.w, c.y], [c.x, c.y + c.h], [c.x + c.w, c.y + c.h]]) {
+                xs.push(m[0] * x + m[2] * y + m[4])
+                ys.push(m[1] * x + m[3] * y + m[5])
+            }
+            const b = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]
+            let k = groups.length - 1
+            while (k > 0 && !groups[k].boxes.some(o => o[0] < b[2] && o[2] > b[0] && o[1] < b[3] && o[3] > b[1])) --k
+            k = Math.max(k, 0)
+            while (k < groups.length && groups[k].blend !== op.blend) ++k
+            if (k === groups.length) groups.push({blend: op.blend, ops: [], boxes: []})
+            groups[k].ops.push(op)
+            groups[k].boxes.push(b)
+        }
+        return groups.flatMap(g => g.ops)
+    },
     // A container of ops' sprites in world space (ops drawn at camera cam moved by dx, dy device pixels); owner.dep set when
-    // one depends on the camera (a raster, or an image drawn at its own pixels' size on the device).
-    retainedSprites(ops, cam, dx, dy, owner) {
+    // one depends on the camera (layer: entitySprite's; a raster, or an image drawn at its own pixels' size on the device).
+    retainedSprites(ops, cam, dx, dy, owner, layer) {
         const box = new PIXI.Container(), F = this.retained.frame, RW = this.retainWork
         const ia = 1 / cam.a, id = 1 / cam.d, m = this.layoutMatrix || (this.layoutMatrix = new PIXI.Matrix())
         for (const op of ops) {
             if (op.bar) {
                 // TASK-1763: a bar of plain boxes, drawn by its shader at the frame's camera (not camera-dependent)
-                const k = op.m, mesh = this.barMesh(op)
+                const k = op.m, bar = this.barObject(op)
                 m.set(k[0] * ia, k[1] * id, k[2] * ia, k[3] * id, (k[4] - dx - cam.e) * ia, (k[5] - dy - cam.f) * id)
-                mesh.transform.setFromMatrix(m)
+                bar.transform.setFromMatrix(m)
                 const xs = op.bar.flatMap(b => [b.x0 - b.h, b.x1 + b.h]), ys = op.bar.flatMap(b => [b.y0 - b.h, b.y1 + b.h])
                 const X = [Math.min(...xs), Math.max(...xs)].map(v => m.a * v + m.tx), Y = [Math.min(...ys), Math.max(...ys)].map(v => m.d * v + m.ty)
-                mesh.__box = [Math.min(...X), Math.min(...Y), Math.max(...X), Math.max(...Y)]
-                mesh.__bar = op.bar
-                box.addChild(mesh)
+                bar.__box = [Math.min(...X), Math.min(...Y), Math.max(...X), Math.max(...Y)]
+                bar.__bar = op.bar
+                box.addChild(bar)
                 ++F.ops
                 ++F.relaid
                 ++RW.sprites
                 ++RW.bars
                 continue
             }
-            const sprite = new PIXI.Sprite()
+            const sprite = this.entitySprite(layer)
             if (op.raster) {
                 op.raster.texture.frame = new PIXI.Rectangle(0, 0, op.w, op.h)
                 op.raster.base.update()
@@ -2121,11 +2366,7 @@ const gpuRenderer = {
                 else if (sprite.__base) {
                     const e = sprite.__base
                     e.refs = Math.max(0, (e.refs || 0) - 1)
-                    if (e.orphan && !e.refs) {
-                        for (const t of e.frames.values()) t.destroy(false)
-                        e.base.destroy()
-                        ++this.entityWork.released
-                    }
+                    if (e.orphan && !e.refs) this.releaseEntity(e)
                 }
             }
             if (box.parent) box.parent.removeChild(box)
@@ -2160,7 +2401,7 @@ const gpuRenderer = {
         }
         if (!on) return
         // The bloom's sprites shown when their world box meets the view (the whole board's lamps are recorded: the pass draws
-        // only those within reach of the canvas, and each lamp's multiply and screen is a draw call of its own).
+        // only those within reach of the canvas).
         const bloom = S.bloom && S.bloom.segs && S.bloom.segs.bloom
         if (bloom) {
             const r = this.app.renderer, x0 = -t.e / t.a, y0 = -t.f / t.d, x1 = (r.width - t.e) / t.a, y1 = (r.height - t.f) / t.d
@@ -2170,11 +2411,7 @@ const gpuRenderer = {
             }
         }
         for (const [source, e] of this.entityBases)
-            if (e.refs > 0 && e.version !== source.contentVersion) {
-                e.base.update()
-                e.version = source.contentVersion
-                ++this.entityWork.reuploads
-            }
+            if (e.refs > 0 && e.version !== source.contentVersion) this.reuploadEntity(source, e)
         this.frameWork.relaid += S.frame.relaid
         this.frameWork.retainedCells = (this.frameWork.retainedCells || 0) + S.frame.cells
         S.frame = null
