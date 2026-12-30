@@ -705,7 +705,7 @@ function vectoriseGrid() {
                 globalChannels, expansionLookup)
         }
     }
-    let suddenDeathMetric = (suddenDeathRound - gameRound - 1) * (players.length - 1) + 
+    let suddenDeathMetric = (currentSuddenDeathRound() - gameRound - 1) * (players.length - 1) + 
         players.length - whooseTurn
     return [result, suddenDeathMetric / 100.0]
 }

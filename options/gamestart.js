@@ -364,7 +364,12 @@ class GameMap {
         }
         normalizeInterfaceSettings(gameSettings)
         gameSettings.mapShape = this.mapShape
-        if (this.coop) gameSettings.coop = {...JSON.parse(JSON.stringify(this.coop)), balanceVersion: 2}
+        if (this.coop) {
+            gameSettings.coop = {...JSON.parse(JSON.stringify(this.coop)), balanceVersion: 2}
+            // TASK-1905: the flood starts by map size (tiny 15, normal 30, big 40); tutorials keep their own round.
+            const coopSuddenDeathRound = getCoopSizeSuddenDeathRound(this.coop)
+            if (coopSuddenDeathRound !== undefined) gameSettings.coop.suddenDeathRound = coopSuddenDeathRound
+        }
         else delete gameSettings.coop
         // Set before the timers below, which a tutorial keeps out of the save slot.
         if (this.tutorial) gameSettings.tutorial = {...this.tutorial}

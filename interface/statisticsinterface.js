@@ -450,13 +450,14 @@ class StatisticsInterface {
         }
     }
     updateSuddenDeathText() {
-        if (gameRound < suddenDeathRound - 1) {
+        const round = currentSuddenDeathRound()
+        if (gameRound < round - 1) {
             this.suddenDeathText.color = 'black'
-            this.suddenDeathText.text = 'sudden death ' + suddenDeathRound
+            this.suddenDeathText.text = 'sudden death ' + round
             return
         }
         this.suddenDeathText.color = '#ff0000'
-        if ((gameRound - suddenDeathRound) % 2) 
+        if ((gameRound - round) % 2) 
             this.suddenDeathText.text = 'sudden death now'
         else
             this.suddenDeathText.text = 'sudden death next round'

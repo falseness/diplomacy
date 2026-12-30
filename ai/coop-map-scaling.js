@@ -1,9 +1,20 @@
 // Shared baseline targets for current co-op generation. Valley capacity may enlarge the side.
+// suddenDeathRound (TASK-1905): the round the flood starts; GameMap.start stores it in gameSettings.coop.
 const COOP_SCALING_PRESETS = Object.freeze({
-    tiny: Object.freeze({baseSide: 15, minSide: 11, objectsPerHuman: 2, minesPerHuman: 2}),
-    normal: Object.freeze({baseSide: 25, minSide: 15, objectsPerHuman: 4, minesPerHuman: 4}),
-    big: Object.freeze({baseSide: 39, minSide: 21, objectsPerHuman: 5, minesPerHuman: 6})
+    tiny: Object.freeze({baseSide: 15, minSide: 11, objectsPerHuman: 2, minesPerHuman: 2, suddenDeathRound: 15}),
+    normal: Object.freeze({baseSide: 25, minSide: 15, objectsPerHuman: 4, minesPerHuman: 4, suddenDeathRound: 30}),
+    big: Object.freeze({baseSide: 39, minSide: 21, objectsPerHuman: 5, minesPerHuman: 6, suddenDeathRound: 40})
 })
+// The sudden death round of a generated co-op map's size; undefined for tutorials, maps without a size preset and
+// declared test fixtures (generation.testFixture.generated === false: hand-placed boards whose size is only a label).
+function getCoopSizeSuddenDeathRound(coop) {
+    if (!coop || coop.tutorial) return undefined
+    const generation = coop.generation
+    if (!generation || (generation.testFixture && generation.testFixture.generated === false)) return undefined
+    const size = generation.size
+    if (typeof size !== 'string' || !Object.prototype.hasOwnProperty.call(COOP_SCALING_PRESETS, size)) return undefined
+    return COOP_SCALING_PRESETS[size].suddenDeathRound
+}
 // Hex radius presets for the hex co-op map. They are sized for the final elite load, so the
 // size selector stays meaningful; growth may only repair an infeasible preset.
 const COOP_HEX_RADIUS = Object.freeze({
@@ -101,7 +112,7 @@ function getCoopMapScalingFromMetadata(coop) {
 }
 
 if (typeof module !== 'undefined' && module.exports) {
-    module.exports = {getCoopMapScaling, getCoopMapScalingFromMetadata, COOP_PORTAL_CATEGORY_ORDER, COOP_EXTRA_HEAVY_PORTALS,
+    module.exports = {getCoopMapScaling, getCoopMapScalingFromMetadata, getCoopSizeSuddenDeathRound, COOP_PORTAL_CATEGORY_ORDER, COOP_EXTRA_HEAVY_PORTALS,
         COOP_HEX_RADIUS, baselineRadius, hexCounts, COOP_TUTORIAL_PORTAL_TYPES, getCoopTutorialDemonType,
         getCoopTutorialNextProduction}
 }

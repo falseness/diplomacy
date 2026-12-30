@@ -542,7 +542,7 @@ class NeutralPlayer extends Player {
         ++gameRound
 
         // A partial board cannot flood hidden cells: the server's board carries the flood.
-        if (gameRound >= suddenDeathRound && !hiddenInfo) {
+        if (gameRound >= currentSuddenDeathRound() && !hiddenInfo) {
             this.suddenDeath()
         }
         if (this.isGameEnded) {
@@ -568,7 +568,7 @@ class NeutralPlayer extends Player {
         arr[i][j].building = new Sea(i, j)
     }
     suddenDeath() {
-        let suddenDeathCycle = gameRound - suddenDeathRound
+        let suddenDeathCycle = gameRound - currentSuddenDeathRound()
 
         // only odd cycle
         if (suddenDeathCycle % 2)

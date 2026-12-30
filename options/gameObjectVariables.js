@@ -13,6 +13,11 @@ let hiddenStatus = null
 
 let gameRound
 let suddenDeathRound = 40
+// TASK-1905: the game's sudden death round: a co-op game's own (gameSettings.coop.suddenDeathRound, by map size), else
+// the global one (40, or a tutorial's).
+function currentSuddenDeathRound() {
+    return gameSettings.coop?.suddenDeathRound ?? suddenDeathRound
+}
 let gameSettings = {
     isOnline: false,
     withAI: false,
@@ -61,6 +66,7 @@ if (typeof module !== 'undefined' && module.exports) {
         gameExit,
         gameRound,
         suddenDeathRound,
+        currentSuddenDeathRound,
         gameSettings,
         whooseTurn,
         isFogOfWar,
