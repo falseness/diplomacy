@@ -235,7 +235,7 @@ class TutorialManager {
 // once; later in the attempt it asks 'Restart with tip' / 'Cancel' (restartAsk), as the steps hold from the start only.
 // The game loop calls frame(frameTime); tests stop that (hold = true) and drive the clock with advance(ms).
 class TutorialTips {
-    static OFFER_AGAIN_MS = 5 * 60 * 1000
+    static OFFER_AGAIN_MS = 2.5 * 60 * 1000
     // The longest wall time one frame adds (a stalled or throttled tab does not count as thinking).
     static FRAME_CAP_MS = 1000
     static hold = false
