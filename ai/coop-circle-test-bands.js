@@ -11,10 +11,11 @@ const layer = (x, y, R) => {
 const onLattice = (x, y) => (((x - (y - Math.floor(x / 2))) % 3) + 3) % 3 === 0;
 
 // Three portal regions with one wall layer between each pair:
-// - core: smallest disc with 3 cells per core portal (chaos + siege: 2 per human);
+// - core: smallest disc with 3 cells per core portal (chaos, siege, heavy, 3 mage:
+//   6 per human + 2 extra heavy per map; TASK-1899);
 // - middle ring [core + 2, E]: E is the smallest layer whose band holds ceil(1.25 x) lattice
-//   cells and 4 cells per middle portal (heavy, 3 mage, 2 cavalry: 6 per human + 2 extra
-//   heavy per map), plus 9 per human on big for the elite neutral towns;
+//   cells and 4 cells per middle portal (2 cavalry per human), plus 9 per human on big for
+//   the elite neutral towns;
 // - common ring [E + 2, ringOuter]: ringOuter starts at max(floor(R/2) + 2, E + 2), extended
 //   outwards while the ring holds fewer than 2 lattice cells per common ring portal (6 per
 //   human: 3 melee, 3 ranged), never past R - 2 - D.
@@ -28,8 +29,8 @@ function circleTestBands(R, humans, size) {
     }
     const sum = (list, from, to) => list.slice(from, to + 1).reduce((a, b) => a + (b || 0), 0);
     let core = 0;
-    while (core < R && sum(discCells, 0, core) < 3 * 2 * humans) core++;
-    const middleInner = core + 2, middlePortals = 6 * humans + 2;
+    while (core < R && sum(discCells, 0, core) < 3 * (6 * humans + 2)) core++;
+    const middleInner = core + 2, middlePortals = 2 * humans;
     const cellsNeeded = 4 * middlePortals + (size === 'big' ? 9 * humans : 0);
     let E = middleInner;
     while (E < R && (sum(discCells, middleInner, E) < cellsNeeded || sum(discLattice, middleInner, E) < Math.ceil(1.25 * middlePortals))) E++;

@@ -12,9 +12,9 @@ const circleGeometry = typeof coopHexLayer === 'function'
     : require('./coop-hex-geometry.js')
 
 // Portal categories that live inside the common ring, eight per human plus the per-map extra heavy portals:
-// the core (chaos, siege; packed in the very centre) and the middle ring (heavy, mage, cavalry) around it.
-const COOP_CIRCLE_CORE_CATEGORIES = ['chaos', 'siege']
-const COOP_CIRCLE_MIDDLE_CATEGORIES = ['heavy', 'mage', 'cavalry']
+// the core (chaos, siege, heavy, mage; packed in the very centre) and the middle ring (cavalry) around it.
+const COOP_CIRCLE_CORE_CATEGORIES = ['chaos', 'siege', 'heavy', 'mage']
+const COOP_CIRCLE_MIDDLE_CATEGORIES = ['cavalry']
 const COOP_CIRCLE_ELITE_CATEGORIES = ['chaos', 'heavy', 'siege', 'mage', 'cavalry']
 // Layers the common ring's outer edge moves towards the border from R/2 (less when the towns are close).
 const CIRCLE_RING_SHIFT = 2
@@ -725,9 +725,9 @@ const CIRCLE_PORTAL_ARC = 45
 const CIRCLE_PORTAL_ARC_STEP = 15
 
 // Portals after placeCircleExpansions, in three regions with a wall layer between
-// each pair: core categories (chaos, siege) packed in the core (layer <= core,
-// centre cells first, touching each other allowed); middle categories (heavy,
-// mage, cavalry) in the middle ring [middleInner, E], touching no other portal;
+// each pair: core categories (chaos, siege, heavy, mage) packed in the core (layer <= core,
+// centre cells first, touching each other allowed); middle categories (cavalry)
+// in the middle ring [middleInner, E], touching no other portal;
 // common categories in the ring [ringInner, ringOuter], which keeps them at hex
 // distance >= D from every human town. Lattice cells are preferred. Ring portals form
 // COOP_CIRCLE_RING_GROUPS per human: every member within CIRCLE_GROUP_SPAN of
@@ -736,8 +736,8 @@ const CIRCLE_PORTAL_ARC_STEP = 15
 // Every portal keeps two distinct free approach cells (bipartite matching) that
 // are not portals, towns, mines or reservations, and the passable region stays
 // connected after every placement. Ring groups and each human's share of the middle
-// categories are dealt to that human and placed near it (circlePortalArcs); the middle
-// remainder goes near any human. Core portals stay packed in the centre.
+// categories are dealt to that human and placed near it (circlePortalArcs); a middle
+// remainder would go near any human. Core portals stay packed in the centre.
 function circlePortalArcs(humans) {
     const first = Math.min(CIRCLE_PORTAL_ARC, 180 / Math.max(1, humans)), arcs = []
     for (let a = first; a < 180; a += CIRCLE_PORTAL_ARC_STEP) arcs.push(a)
@@ -800,15 +800,20 @@ function placeCirclePortals(plan, layout) {
     // Core portals may touch each other (packed in the centre); middle portals touch no
     // portal; ring portals keep CIRCLE_GROUP_GAP from other ring groups (members of
     // their own group are filtered by the caller).
+    // Core and middle portals are never taken back, so a cell without two approach cells for every portal
+    // stays without them: noApproach skips it. The approach check runs first, it is cheaper than connected().
+    const noApproach = new Set()
     const tryPlace = (id, category, group = -1) => {
-        if (portalSet.has(id)) return false
+        if (portalSet.has(id) || (group < 0 && noApproach.has(id))) return false
         if (portals.some((p, i) => {
             const d = hex(p, id)
             if (group === -2 && groupOf[i] === -2) return false
             return group >= 0 && groupOf[i] >= 0 ? groupOf[i] !== group && d < CIRCLE_GROUP_GAP : d < 2
         })) return false
         portals.push(id); portalSet.add(id)
-        if (connected() && approaches()) { categories.push(category); groupOf.push(group); return true }
+        const fits = approaches()
+        if (fits && connected()) { categories.push(category); groupOf.push(group); return true }
+        if (!fits && group < 0) noApproach.add(id)
         portals.pop(); portalSet.delete(id)
         return false
     }
@@ -933,6 +938,9 @@ const CIRCLE_WALL_FILL = 0.6
 const CIRCLE_WALL_BUDGET_SHARE = 2 / 3
 const CIRCLE_WALL_BAND = 1
 const CIRCLE_WALL_GAP = 1
+// Mountains and lakes, walls included, stay within this share of the playable cells above their targets. It only
+// binds on tiny maps, where the walls around the core and the middle ring are long for the map's area.
+const CIRCLE_BLOCKING_EXCESS = 0.02
 // Blobs per wall x1.5 over the spacing rule above.
 const CIRCLE_WALL_BLOB_FACTOR = 1.5
 
@@ -1091,9 +1099,12 @@ function placeCircleTerrain(plan, layout) {
         return -1
     }
     const report = {}
+    // Most cells of a blocking kind (1 mountains, 2 lakes); half a cell less undoes the rounding of its target.
+    const blockingLimit = k => Math.floor((k === 1 ? counts.mountains : counts.lakes) - 0.5 + CIRCLE_BLOCKING_EXCESS * counts.playable)
     const grow = (name, attachShare) => {
         const k = CIRCLE_TERRAIN_KINDS[name], blocking = name !== 'bushes'
-        const target = counts[name] + (blocking ? Math.round((1 - CIRCLE_WALL_BUDGET_SHARE) * walls.byKind[k]) : 0)
+        const target = blocking ? Math.min(blockingLimit(k), counts[name] + Math.round((1 - CIRCLE_WALL_BUDGET_SHARE) * walls.byKind[k]))
+            : counts[name]
         let placed = tally(k), failures = 0, accepted = 0, rejected = 0
         while (placed < target && failures < CIRCLE_CLUSTER_FAILURES) {
             const remaining = target - placed, frontier = frontierOf(k)
@@ -1204,8 +1215,11 @@ function placeCircleTerrain(plan, layout) {
             }
             // The kind further below its share of the targets; a tie is broken at random.
             const need = walls.byKind[1] / counts.mountains - walls.byKind[2] / counts.lakes
-            const k = need < 0 || (need === 0 && random() < 0.5) ? 1 : 2
-            let run = blob
+            let k = need < 0 || (need === 0 && random() < 0.5) ? 1 : 2
+            // A full kind hands the blob to the other one; the blob is cut to the cells left (none under 2).
+            const room = kindOf => blockingLimit(kindOf) - walls.byKind[kindOf]
+            if (room(k) < Math.min(blob.length, room(3 - k))) k = 3 - k
+            let run = blob.slice(0, Math.max(0, room(k)))
             while (run.length >= 2) {
                 for (const id of run) kind[id] = k
                 if (accepts()) break
