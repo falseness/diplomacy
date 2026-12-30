@@ -2112,6 +2112,8 @@ function drawInterfaceTo(interfaceCtx) {
     if (typeof drawTutorialHints.tipPainter === 'function')
         drawTutorialHints.tipPainter(interfaceCtx)
 
+    // TASK-1891: the AI win offer prompt (top centre, under the pause pill).
+    if (typeof aiWinOfferInterface !== 'undefined') aiWinOfferInterface.draw(interfaceCtx)
     nextTurnPauseInterface.draw(interfaceCtx)
     if (gameSettings.tutorial) {
         tutorialResultInterface.draw(interfaceCtx)

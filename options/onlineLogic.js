@@ -891,6 +891,13 @@ let onlineForfeit = null
 // seat (the host while paused); onchange, set by the panel, is called whenever state() changes.
 let onlinePause = null
 const FORFEIT_MESSAGE = 'You forfeited. The AI plays your side. You can watch the replay when the game ends.'
+// The open online game's AI win offer (TASK-1891, server game:aiWinOffer / game:open's aiWinOffer, protocol doc 4.12; set by
+// SetupServerCommunicationLogic; the prompt is interface/statisticsinterface.js AiWinOfferInterface): round() is the
+// offered round while the prompt is due (else null), accept() resolves the game:aiWinAccept ack, decline() hides it.
+let onlineAiWin = null
+// gameID -> the last declined offer's round: a declined offer stays hidden (also over a reconnect or a reopened game)
+// until the server offers a later round.
+const onlineAiWinDeclined = new Map()
 // The open online game is over on the last board the server sent (set by SetupServerCommunicationLogic): the game-over
 // screen (interface/statisticsinterface.js OnlineResultInterface) waits for it, not for a local end not yet committed.
 let onlineGameOver = null
@@ -945,6 +952,7 @@ function closeOnlineGameSocket() {
     onlineGameFreeze = null
     onlineForfeit = null
     onlinePause = null
+    onlineAiWin = null
     onlineGameOver = null
     onlineActionStream()?.stop()
     onlinePauseStatus = 'running'
@@ -1192,6 +1200,26 @@ function SetupServerCommunicationLogic(gameID) {
             return ack
         },
     }
+    // The newest AI win offer's round (game:aiWinOffer or game:open's ack); a later round's board ends it (the server
+    // clears the offer when the next round commits).
+    let aiWinRound = null
+    const offerAiWin = offer => {
+        if (socket !== onlineSocket || !Number.isSafeInteger(offer?.round) || (aiWinRound !== null && offer.round < aiWinRound))
+            return
+        aiWinRound = offer.round
+    }
+    onlineAiWin = {
+        round: () => {
+            if (socket !== onlineSocket || aiWinRound === null || failed || kicked || forfeited || !acceptedBoard ||
+                    gameSettings.tutorial || !gameSettings.coop || gameRound > aiWinRound || onlineGameFinished() ||
+                    onlineAiWinDeclined.get(gameID) >= aiWinRound)
+                return null
+            return aiWinRound
+        },
+        accept: () => onlineSession.request('game:aiWinAccept', {gameID, round: aiWinRound}),
+        decline: () => { if (aiWinRound !== null) onlineAiWinDeclined.set(gameID, aiWinRound) },
+    }
+    on(socket, 'game:aiWinOffer', offer => { if (offer?.gameID === gameID) offerAiWin(offer) })
     onlineGameOver = () => socket === onlineSocket && !kicked && onlineBoardFinished(acceptedBoard)
     // Freezes the board and shows a panel with the message; returns the panel's button factory.
     const showPanel = (label, message) => {
@@ -1477,6 +1505,7 @@ function SetupServerCommunicationLogic(gameID) {
     const requestCurrentGame = async () => {
         const ack = await onlineSession.openGame(gameID)
         if (!ack.ok && ack.error !== 'TIMEOUT') fail('The server rejected the action.')
+        if (ack.ok && ack.aiWinOffer) offerAiWin(ack.aiWinOffer)
     }
     on(socket, 'connect', () => {
         if (socket !== onlineSocket) return

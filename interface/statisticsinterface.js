@@ -718,3 +718,111 @@ class OnlineResultInterface {
         if (this.status.text) this.status.draw(ctx)
     }
 }
+// TASK-1891: the AI win offer prompt of an online co-op game (onlineAiWin, options/onlineLogic.js): a box at the top
+// centre with AI_WIN_OFFER_TEXT, 'Accept' (game:aiWinAccept {gameID, round}) and 'Decline' (hidden until the next
+// offer). It takes only clicks inside its box: the board, the HUD and the turn stay playable while it is shown. Hidden
+// under the (i) panel, the 'your turn' card and the game-over screen.
+const AI_WIN_OFFER_TEXT = 'Simple AI finishes this game by win, do you accept the win?'
+const AI_WIN_OFFER_LOOK = {fill: '#ffffff', stroke: '#1f2a44', text: '#1f1f1f', muted: '#555555', error: '#b00020'}
+class AiWinOfferInterface {
+    constructor() {
+        // state of the shown round: 'idle' | 'sending' | 'accepted' | 'error'
+        this.round = null
+        this.state = 'idle'
+        this.rect = null
+        this.text = new Text(NaN, NaN, 16, AI_WIN_OFFER_TEXT, AI_WIN_OFFER_LOOK.text)
+        this.status = new Text(NaN, NaN, 16, '', AI_WIN_OFFER_LOOK.muted)
+        const button = (text, clickFunc) => new Button(new Rect(NaN, NaN, 0, 0, [0, 0, 0, 0], 2, 'white',
+            AI_WIN_OFFER_LOOK.stroke), new Text(NaN, NaN, 16, text, 'black'), clickFunc, undefined, true, this)
+        this.acceptButton = button('Accept', this.accept)
+        this.declineButton = button('Decline', this.decline)
+    }
+    // The offered round while the prompt is due, else null.
+    get offeredRound() {
+        if (typeof onlineAiWin === 'undefined' || !onlineAiWin || !gameSettings.isOnline || gameSettings.tutorial ||
+                (typeof replayViewer !== 'undefined' && replayViewer))
+            return null
+        return onlineAiWin.round()
+    }
+    get visible() {
+        return this.offeredRound !== null && !statisticsInterface.visible && !nextTurnPauseInterface.visible &&
+            !(typeof onlineResultInterface !== 'undefined' && onlineResultInterface.visible)
+    }
+    // Lays the box out for the current screen and state (every drawn frame; a new round starts 'idle').
+    layout() {
+        const round = this.offeredRound
+        if (round !== this.round) {
+            this.round = round
+            this.state = 'idle'
+            this.status.text = ''
+        }
+        const corner = typeof backToMenuButtonSize === 'number' ? backToMenuButtonSize : WIDTH * 0.067
+        const maxWidth = WIDTH - corner * 2.4
+        let size = Math.max(14, Math.min(WIDTH, HEIGHT) * 0.03)
+        this.text.fontSize = size
+        if (this.text.width > maxWidth * 0.9) size *= maxWidth * 0.9 / this.text.width
+        this.text.fontSize = this.status.fontSize = size
+        const buttons = this.state === 'idle' || this.state === 'error'
+        const pad = size * 0.8, buttonHeight = size * 2, buttonWidth = size * 6, gap = size * 0.6
+        const statusShown = !!this.status.text
+        const height = pad * 2 + size * 1.2 + (statusShown ? gap + size * 1.2 : 0) + (buttons ? gap + buttonHeight : 0)
+        const width = Math.min(maxWidth, Math.max(this.text.width, this.status.width, buttonWidth * 2 + gap) + pad * 2)
+        const pill = statisticsInterface.pillRect
+        const top = pill ? pill.y + pill.height + 6 : Math.max(6, HEIGHT * 0.012)
+        this.rect = new Rect(WIDTH / 2 - width / 2, top, width, height)
+        let y = top + pad + size * 0.6
+        this.text.pos = {x: WIDTH / 2, y}
+        if (statusShown) {
+            y += size * 1.2 + gap
+            this.status.pos = {x: WIDTH / 2, y}
+            y += size * 0.6
+        } else y += size * 0.6
+        for (const [index, button] of [this.acceptButton, this.declineButton].entries()) {
+            button.rect.width = buttonWidth
+            button.rect.height = buttonHeight
+            button.rect.cornerRadius = Array(4).fill(buttonHeight * 0.25)
+            button.rect.strokeWidth = Math.max(1, size * 0.1)
+            button.text.fontSize = size
+            button.canClick = buttons
+            button.pos = {x: WIDTH / 2 + (index ? gap / 2 : -gap / 2 - buttonWidth), y: y + gap}
+        }
+    }
+    draw(ctx) {
+        if (!this.visible) {
+            this.rect = null
+            return
+        }
+        this.layout()
+        const size = this.text.fontSize
+        StatisticsInterface.fillRounded(ctx, this.rect, size * 0.6, AI_WIN_OFFER_LOOK.fill, AI_WIN_OFFER_LOOK.stroke,
+            Math.max(1, size * 0.12))
+        this.text.draw(ctx)
+        if (this.status.text) this.status.draw(ctx)
+        this.acceptButton.draw(ctx)
+        this.declineButton.draw(ctx)
+    }
+    // Only a click inside the box is taken.
+    click(pos) {
+        if (!this.visible) return false
+        this.layout()
+        if (!this.rect.isInside(pos)) return false
+        this.acceptButton.click(pos) || this.declineButton.click(pos)
+        return true
+    }
+    async accept() {
+        const offer = onlineAiWin, round = this.round
+        this.state = 'sending'
+        this.status.text = 'Accepting…'
+        this.status.color = AI_WIN_OFFER_LOOK.muted
+        const ack = await offer.accept()
+        if (offer !== onlineAiWin || round !== this.round) return
+        this.state = ack.ok ? 'accepted' : 'error'
+        this.status.text = ack.ok ? 'Accepted · the AI is finishing the game…' : 'Accept failed: ' + onlineErrorCode(ack.error)
+        this.status.color = ack.ok ? AI_WIN_OFFER_LOOK.muted : AI_WIN_OFFER_LOOK.error
+    }
+    decline() {
+        onlineAiWin.decline()
+        this.state = 'idle'
+        this.status.text = ''
+    }
+}
