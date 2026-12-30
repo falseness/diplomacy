@@ -41,6 +41,7 @@ const SIMPLE_ECONOMY_STALEMATE_PATH_ROUND = 120
 const SIMPLE_ECONOMY_LARGE_MAP_CELL_THRESHOLD = 600
 // Surplus spending: after its purchases an economy bot keeps buying while it holds this much gold.
 const AI_ECONOMY_SPEND_DOWN_GOLD = 60
+const AI_ECONOMY_FLOOD_SAVING_ROUNDS = 10
 const AI_ECONOMY_MAX_BARRACKS_PER_TOWN = 3
 const AI_ECONOMY_BARRACK_MIN_PROJECTED_INCOME = 2
 
@@ -1172,9 +1173,25 @@ class SimpleAiPlayerWithEconomy extends SimpleAiPlayer {
             remainingActions -= this.unitDoMoves(this.units[cycle], remainingActions)
         }
     }
+    // TASK-1887: an own live town stands on a cell sudden death floods within
+    // AI_ECONOMY_FLOOD_SAVING_ROUNDS rounds (suddenDeathFloodRound, the flood's own layer rule).
+    isOwnTownFloodingSoon() {
+        if (typeof gameRound != 'number' || !grid || !grid.arr) {
+            return false
+        }
+        return this.inspectEconomy().towns.some(town => town.coord &&
+            suddenDeathFloodRound(town.coord.x, town.coord.y) - gameRound <=
+                AI_ECONOMY_FLOOD_SAVING_ROUNDS)
+    }
     play() {
         if (this.aiInitialTownCount === undefined) {
             this.aiInitialTownCount = this.getLiveTownCount(this)
+        }
+        // TASK-1887: gold is kept while sudden death is about to flood an own town.
+        if (this.isOwnTownFloodingSoon()) {
+            this.playCombatActions()
+            this.vacateProducerHexes()
+            return
         }
         if (this.economyMode == 'war') {
             let economyState = this.inspectEconomy()

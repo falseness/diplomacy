@@ -18,6 +18,25 @@ let suddenDeathRound = 40
 function currentSuddenDeathRound() {
     return gameSettings.coop?.suddenDeathRound ?? suddenDeathRound
 }
+// TASK-1887: the sudden death cycle that floods cell (x, y), or Infinity when it never floods.
+// Player.suddenDeath floods every cell of cycle (gameRound - currentSuddenDeathRound()) / 2 on even
+// differences: a rectangular map its outermost remaining row and column ring, a hexagonal map
+// (gameSettings.mapShape) its outermost remaining layer inside the radius.
+function suddenDeathFloodCycle(x, y) {
+    let arr = grid.arr
+    let mapShape = gameSettings.mapShape
+    if (mapShape && mapShape.type == 'hexagonal') {
+        if (arr[x][y].building.isMapEdge)
+            return Infinity
+        let cycle = mapShape.radius - getHexagonalLayer(x, y, mapShape.center)
+        return cycle >= 0 ? cycle : Infinity
+    }
+    return Math.min(x, y, arr.length - 1 - x, arr[0].length - 1 - y)
+}
+// The gameRound whose turn change floods cell (x, y) (Infinity when it never floods).
+function suddenDeathFloodRound(x, y) {
+    return currentSuddenDeathRound() + 2 * suddenDeathFloodCycle(x, y)
+}
 let gameSettings = {
     isOnline: false,
     withAI: false,

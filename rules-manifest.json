@@ -1,7 +1,7 @@
 {
   "format": 1,
   "algorithm": "sha256(path NUL bytes NUL ...)",
-  "rulesVersion": "9e7f86de09b6469aeb47cd7528034520bc504ed589e8b57f92e55b56bf543848",
+  "rulesVersion": "2fb45d5527277297be1696dd8db4f630182030b6ddfe5e567512ff9251279c4c",
   "scripts": [
     {
       "path": "options/assert.js",
@@ -25,8 +25,8 @@
     },
     {
       "path": "options/gameObjectVariables.js",
-      "sha256": "781196ac90d8853544d03f15b104439e073a176e1dafc61068f15a4f0f04e4b4",
-      "bytes": 2340
+      "sha256": "856d9c955a343ab03d645ec5d7d83684ef782d669dd2d33539cfc6018ca86776",
+      "bytes": 3333
     },
     {
       "path": "options/gamestart.js",
@@ -500,13 +500,13 @@
     },
     {
       "path": "player.js",
-      "sha256": "b307b4f128a6580c1321637ec2a50f8a4b3eca91f1d604e8e93905e3a39643ea",
-      "bytes": 24201
+      "sha256": "197535ceef47743178622bbf145b78113e80f1082d42f23c032d997e49e7e5cf",
+      "bytes": 23181
     },
     {
       "path": "ai/players.js",
-      "sha256": "e2c0a2cb9323426b8d4f029018d073130f605815d705ac601486d2b94243f302",
-      "bytes": 105097
+      "sha256": "6580eb17fc7454797fc0a26cacfe1e5e25cd862c5cb76c37361d78e53a955fcf",
+      "bytes": 105882
     },
     {
       "path": "nextTurn.js",
