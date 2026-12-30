@@ -1427,6 +1427,9 @@ const HUB_CARD = {
     glass: 'rgba(20, 28, 56, 0.82)',
     rim: 'rgba(201, 154, 78, 0.4)',
     gold: '#f2b45a',
+    // An urgent card (your turn on a running clock): a red-orange rim and countdown tag, its glow pulsing.
+    urgent: '#ff6a3d',
+    urgentGlow: 'rgba(255, 106, 61, 0.55)',
     warm: ['rgba(242, 180, 90, 0.25)', 'rgba(242, 180, 90, 0.06)'],
     finishedGlass: 'rgba(14, 20, 42, 0.7)',
     finishedRim: 'rgba(201, 154, 78, 0.22)',
@@ -1692,16 +1695,21 @@ function hubDrawTitle(ctx, row, x, y, maxWidth, color, weight = 700, size = 2.05
     return width
 }
 
-// A card's glass box in rect r (hub concept): a finished card dimmed, your turn warm with a gold rim, the selected
-// card a light rim.
-function hubDrawCardBox(ctx, r, u, {selected = false, yourTurn = false, finished = false} = {}) {
+// A card's glass box in rect r (hub concept): a finished card dimmed, your turn warm with a gold rim, an urgent card
+// (your turn on a running clock) warm with a red-orange rim whose glow pulses like the Tutorial banner's (2.8 s), every
+// 0.9 s under a minute left; the selected card a light rim.
+function hubDrawCardBox(ctx, r, u, {selected = false, yourTurn = false, finished = false, urgent = false, timeLeft = Infinity} = {}) {
     const box = new Rect(r.x, r.y, r.width, r.height, Array(4).fill(0.8 * u))
+    yourTurn ||= urgent
     ctx.save()
     ctx.beginPath()
     box.drawShape(ctx)
     ctx.closePath()
     ctx.fillStyle = finished ? HUB_CARD.finishedGlass : HUB_CARD.glass
-    if (yourTurn) {
+    if (urgent) {
+        ctx.shadowColor = HUB_CARD.urgentGlow
+        ctx.shadowBlur = (1 + 1.2 * hubUrgentPulse(timeLeft)) * u
+    } else if (yourTurn) {
         ctx.shadowColor = 'rgba(242, 180, 90, 0.35)'
         ctx.shadowBlur = 1.4 * u
     }
@@ -1714,10 +1722,30 @@ function hubDrawCardBox(ctx, r, u, {selected = false, yourTurn = false, finished
         ctx.fillStyle = warm
         ctx.fill()
     }
-    ctx.strokeStyle = selected ? MENU_THEME.selectedRim : yourTurn ? HUB_CARD.gold : finished ? HUB_CARD.finishedRim : HUB_CARD.rim
+    ctx.strokeStyle = selected ? MENU_THEME.selectedRim : urgent ? HUB_CARD.urgent : yourTurn ? HUB_CARD.gold :
+        finished ? HUB_CARD.finishedRim : HUB_CARD.rim
     ctx.lineWidth = (selected || yourTurn ? 0.25 : 0.12) * u
     ctx.stroke()
     ctx.restore()
+}
+
+// 0..1, the urgent card's pulse now: the Tutorial banner glow's 2.8 s sine, 0.9 s under a minute left.
+function hubUrgentPulse(timeLeft) {
+    const period = timeLeft < 60000 ? 0.9 : 2.8
+    return 0.5 + 0.5 * Math.sin(menuTime() / 1000 * Math.PI * 2 / period)
+}
+
+// A row's time left in ms now, from its clock as of clockAt (onlineHubRows hubGameRow); Infinity without a clock.
+function hubTimeLeft(row) {
+    if (!row.clock) return Infinity
+    const ran = row.clock.running ? menuTime() - row.clockAt : 0
+    return Math.max(0, row.clock.remainingMs - ran)
+}
+
+// ms in Timer.timerText's format: '2m13s', '5m', '42' (seconds alone under a minute).
+function hubClockText(ms) {
+    const secondsLeft = Math.floor(ms / 1000), m = Math.floor(secondsLeft / 60), s = secondsLeft % 60
+    return !m ? String(s) : m + 'm' + (s ? s + 's' : '')
 }
 
 // A hub button placed by the hub's layout: a plaque (gold when primary) with a small-caps label.
@@ -1997,7 +2025,8 @@ class HubPanel {
     // selected card has a light rim.
     drawCard(ctx, row, r, u) {
         const theme = MENU_THEME, selected = row.id === this.lists.selectedId, finished = row.kind === 'finished'
-        hubDrawCardBox(ctx, r, u, {selected, yourTurn: row.yourTurn, finished})
+        const urgent = !!row.urgent, timeLeft = urgent ? hubTimeLeft(row) : Infinity
+        hubDrawCardBox(ctx, r, u, {selected, yourTurn: row.yourTurn, finished, urgent, timeLeft})
         const centerY = r.y + r.height / 2, pad = 1.1 * u, badge = 4.2 * u
         const right = r.x + r.width - pad, tall = HubPanel.cardHeight(row) === HubPanel.TALL_CARD
         const lines = tall ? [0.24, 0.5, 0.76].map(k => r.y + k * r.height) : [0.33, 0.7].map(k => r.y + k * r.height)
@@ -2025,7 +2054,10 @@ class HubPanel {
             const maxWidth = allPlayers <= inner - pad - hubChipsWidth(ctx, row.tags.slice(0, 1)) ? allPlayers :
                 inner - pad - Math.min(hubChipsWidth(ctx, row.tags), 0.5 * inner)
             let line = 0
-            if (row.yourTurn) topWidth = hubDrawLabelTag(ctx, 'Your turn', right, lines[line++], HUB_CARD.gold, HUB_CARD.darkText)
+            // An urgent card's tag counts its time left down, recomputed every frame from the row's clock.
+            if (urgent) topWidth = hubDrawLabelTag(ctx, 'Your turn · ' + hubClockText(timeLeft), right, lines[line++],
+                HUB_CARD.urgent, HUB_CARD.darkText)
+            else if (row.yourTurn) topWidth = hubDrawLabelTag(ctx, 'Your turn', right, lines[line++], HUB_CARD.gold, HUB_CARD.darkText)
             if (finished) {
                 ctx.globalAlpha = 1
                 const result = hubResultTag(row)

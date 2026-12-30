@@ -1,7 +1,7 @@
 {
   "format": 1,
   "algorithm": "sha256(path NUL bytes NUL ...)",
-  "rulesVersion": "7d7d13eb4813d427736cc4a40aa097222a16cedd8024fbc2f29a00c211e0c6fe",
+  "rulesVersion": "f692d615b5d2e6ef4e8218fb704db8e7e133b6647735346efaeb73807fd12c55",
   "scripts": [
     {
       "path": "options/assert.js",
@@ -300,8 +300,8 @@
     },
     {
       "path": "menu/menu.js",
-      "sha256": "80c67ac999776299ac685695b807704d7588c6e7c6ef25b1bb409e49510ea9e3",
-      "bytes": 200848
+      "sha256": "a5346668933dac89a91347feada71a574ec3f3ce054673643f5328d9b0dcbf4d",
+      "bytes": 202648
     },
     {
       "path": "sprites/hexagon.js",
