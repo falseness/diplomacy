@@ -266,6 +266,8 @@ function createTutorial21Map() {
     // The lesson starts at round 17 (entry startRound), the portal sends another ember archer at round 20 and then
     // every 4 rounds. Destroying the portal and every demon unit wins (pass 'coopVictory').
     // TASK-1417 balance: SimpleAi as red loses, the coordinated strike wins (KOHb/noob swap, south hp 1, round 17).
+    // TASK-1788 balance (6 HP portals): the crag (3,6) stands on the south group's straight way to the ring and stops
+    // arrows, so the noobs must go round it; SimpleAi arrives piecemeal and loses, the coordinated strike wins.
     const map = new GameMap(
         {x: 10, y: 9},
         [
@@ -291,7 +293,7 @@ function createTutorial21Map() {
         ],
         [],
         coordDictionary([[6, 0], [7, 0], [6, 1], [0, 4], [0, 5], [1, 5], [8, 7], [9, 7], [9, 8]]),
-        coordDictionary([[0, 1], [1, 1], [9, 5], [7, 6]]),
+        coordDictionary([[0, 1], [1, 1], [9, 5], [7, 6], [3, 6]]),
         coordDictionary([[2, 0], [3, 0], [0, 7], [7, 4], [8, 4], [6, 7], [4, 7]]),
         [],
         {type: 'rectangular'},
