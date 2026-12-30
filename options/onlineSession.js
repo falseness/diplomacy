@@ -236,6 +236,32 @@ function nicknameErrorText(error) {
 
 const onlineSession = new OnlineSession()
 
+// client:error (protocol doc section 4.11): uncaught page errors and gameLoopGuard reports go to the server log over the
+// page's online socket, at most CLIENT_ERROR_LIMIT per CLIENT_ERROR_WINDOW ms. A page that never went online has no
+// socket and sends nothing. Never throws: gameLoopGuard calls it inside the game loop.
+const CLIENT_ERROR_LIMIT = 10
+const CLIENT_ERROR_WINDOW = 60000
+const clientErrorTimes = []
+function reportClientError(error, step) {
+    try {
+        if (!onlineSession.socket) return
+        const now = Date.now()
+        while (clientErrorTimes.length && now - clientErrorTimes[0] >= CLIENT_ERROR_WINDOW) clientErrorTimes.shift()
+        if (clientErrorTimes.length >= CLIENT_ERROR_LIMIT) return
+        clientErrorTimes.push(now)
+        onlineSession.request('client:error', {
+            message: String(error?.message || error).slice(0, 500),
+            stack: String(error?.stack || '').slice(0, 4000),
+            step, rulesVersion: ONLINE_RULES_VERSION,
+        }).catch(() => {})
+    } catch (failure) {}
+}
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    // A cross-origin script's error event has no error object, only a message.
+    window.addEventListener('error', event => reportClientError(event.error ?? event.message, 'error'))
+    window.addEventListener('unhandledrejection', event => reportClientError(event.reason, 'unhandledrejection'))
+}
+
 // 'play online': the hub for a signed-in or resumable session, else the sign-in screen.
 // show.hub(null) marks a pending resume; show.* return false once the user has left.
 async function openOnlineSession(show) {
