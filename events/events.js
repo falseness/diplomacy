@@ -109,7 +109,7 @@ function keydown(event) {
     // Escape still toggles debug; every other key waits for Resume.
     if (isGamePaused() && event.keyCode != Events.kEscapeKeycode)
         return
-    // TASK-1722: the tutorial tip offer takes Esc (Keep thinking) and holds the game's press keys (render/draw.js).
+    // TASK-1722: the tutorial tip offer (TASK-1772: or the light bulb's restart question) takes Esc (Keep thinking / Cancel) and holds the game's press keys (render/draw.js).
     if (typeof tutorialTipOfferKey === 'function' && tutorialTipOfferKey(event.keyCode))
         return
     if (gameEvent.keyboardZoom(event))
@@ -547,7 +547,7 @@ class Events {
         // TASK-1495: a click during a playback of AI turns skips it (the computed board at once).
         if (typeof turnPlaybackView !== 'undefined' && turnPlaybackView.skip())
             return
-        // TASK-1722: while the tutorial tip offer is up only its buttons answer; other clicks are swallowed (render/draw.js).
+        // TASK-1722: while the tutorial tip offer (TASK-1772: or the restart question) is up only its buttons answer; other clicks are swallowed (render/draw.js).
         if (typeof tutorialTipOfferClick === 'function' && tutorialTipOfferClick(pos))
             return
         let clickToButton = (gameSettings.tutorial && tutorialResultInterface.click(pos)) ||

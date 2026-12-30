@@ -546,6 +546,7 @@ function drawTutorialHints(ctx) {
     drawTutorialHints.move = null
     // TASK-1722: the tip offer of any tutorial with a tip, painted by drawInterfaceTo after the HUD (drawTutorialHints.tipPaint).
     drawTutorialHints.tipOffer = null
+    drawTutorialHints.tipRestart = null
     drawTutorialHints.tipPainter = drawTutorialTipOffer()
     if (!gameSettings.tutorial || gameSettings.tutorial.id !== 'tutorial-0' || TutorialManager.switching)
         return
@@ -1166,13 +1167,22 @@ function paintTutorialClickHint(ctx, hex, layout, beam, key) {
 // tipOfferScale(); the whole picture is one reused offscreen canvas rebuilt only when the screen size or the font state
 // changes; a frame draws it fading in over TIP_OFFER.fadeMs of the offer's own clock. drawTutorialHints.tipOffer keeps the
 // buttons' click rects ({getTip, keepThinking}, null when no offer); tutorialTipOfferClick / tutorialTipOfferKey take the input.
+// TASK-1772: the light bulb's question after a red action (TutorialTips.dialog 'restart') is the same overlay with
+// 'Restart the level?' and 'Restart with tip' / 'Cancel'; its click rects are drawTutorialHints.tipRestart ({restart, cancel}).
 const TIP_OFFER = {
     fadeMs: 300, shade: 'rgba(3, 3, 10, 0.5)', gold: 'rgb(255, 210, 63)', glow: 'rgb(255, 207, 58)', outline: 'rgb(36, 19, 0)',
     cream: 'rgb(255, 251, 230)',
-    // The concept's px, relative to the screen centre: the bulb (centre dy, size), the title (dy, font), the buttons (dy of the
-    // top, width, height, the gap between them, fonts).
-    bulb: {dy: -120, size: 230}, title: {dy: 110, font: 104}, buttons: {dy: 200, width: 440, height: 115, gap: 60, font: 66, keepFont: 60},
-    // The content's extent (concept px round the centre) a screen must fit with a margin: x +-470, y -355..+315.
+    // The concept's px, relative to the screen centre: the bulb (centre dy, size), the title (dy), the buttons (dy of the
+    // top, height, the gap between them).
+    bulb: {dy: -120, size: 230}, title: {dy: 110}, buttons: {dy: 200, height: 115, gap: 60},
+    // The dialogs (TutorialTips.dialog): the title, its font, and each button's label, width, font and rect name.
+    dialogs: {
+        offer: {title: 'Need a tip?', titleFont: 104, main: {text: 'Get tip', width: 440, font: 66, name: 'getTip'},
+            other: {text: 'Keep thinking', width: 440, font: 60, name: 'keepThinking'}},
+        restart: {title: 'Restart the level?', titleFont: 92, main: {text: 'Restart with tip', width: 640, font: 62, name: 'restart'},
+            other: {text: 'Cancel', width: 300, font: 60, name: 'cancel'}},
+    },
+    // The content's extent (concept px round the centre) a screen must fit with a margin: x +-500, y -355..+315.
     extent: {width: 1020, top: 380, bottom: 345},
     // Concept px per screen px: the concept's own height; phones take it larger (tap targets), then all of it is fitted.
     conceptHeight: 1398, mobileBoost: 1.6,
@@ -1185,15 +1195,16 @@ function tipOfferScale() {
         k *= T.mobileBoost
     return Math.min(k, WIDTH / T.extent.width, HEIGHT / (2 * Math.max(T.extent.top, T.extent.bottom)))
 }
-// The layout in screen px: {k, cx, cy, bulb, title, getTip, keepThinking} (rects {x, y, width, height}).
-function tipOfferLayout() {
+// The layout in screen px: {kind, k, cx, cy, bulb, title, main, other} (main / other: the buttons' rects {x, y, width, height}).
+function tipOfferLayout(kind) {
     const T = TIP_OFFER, k = tipOfferScale(), cx = WIDTH / 2
     // At the screen centre as in the concept, moved only as far as keeps the content on screen.
     const cy = Math.min(HEIGHT - T.extent.bottom * k, Math.max(T.extent.top * k, HEIGHT / 2))
-    const B = T.buttons, top = cy + B.dy * k, w = B.width * k, h = B.height * k
-    return {k, cx, cy, bulb: {x: cx, y: cy + T.bulb.dy * k, size: T.bulb.size * k}, title: {x: cx, y: cy + T.title.dy * k, font: T.title.font * k},
-        getTip: {x: cx - B.gap / 2 * k - w, y: top, width: w, height: h},
-        keepThinking: {x: cx + B.gap / 2 * k, y: top, width: w, height: h}}
+    const B = T.buttons, D = T.dialogs[kind], top = cy + B.dy * k, w = D.main.width * k, h = B.height * k
+    const shift = (D.main.width - D.other.width) / 2 * k // (the pair centred)
+    return {kind, k, cx, cy, bulb: {x: cx, y: cy + T.bulb.dy * k, size: T.bulb.size * k}, title: {x: cx, y: cy + T.title.dy * k, font: D.titleFont * k},
+        main: {x: cx - B.gap / 2 * k - w + shift, y: top, width: w, height: h},
+        other: {x: cx + B.gap / 2 * k + shift, y: top, width: D.other.width * k, height: h}}
 }
 function tipOfferRoundRect(ctx, x, y, w, h, r) {
     ctx.beginPath()
@@ -1294,17 +1305,17 @@ function buildTipOfferOverlay(layout, key) {
         canvas.width = WIDTH
         canvas.height = HEIGHT
     }
-    const {k, cx, bulb, title, getTip, keepThinking} = layout
+    const {k, bulb, title} = layout, D = T.dialogs[layout.kind]
     ctx.save()
     ctx.setTransform(1, 0, 0, 1, 0, 0)
     ctx.clearRect(0, 0, WIDTH, HEIGHT)
     ctx.fillStyle = T.shade
     ctx.fillRect(0, 0, WIDTH, HEIGHT)
     tipOfferBulb(ctx, bulb.x, bulb.y, bulb.size)
-    tipOfferText(ctx, 'Need a tip?', title.x, title.y, title.font)
-    // 'Get tip': gold gradient, glow, brown outline, a light band on its upper half, the bulb icon left of the text.
+    tipOfferText(ctx, D.title, title.x, title.y, title.font)
+    // The main button ('Get tip'): gold gradient, glow, brown outline, a light band on its upper half, the bulb icon left of the text.
     {
-        const {x, y, width: w, height: h} = getTip, px = T.buttons.font * k
+        const {x, y, width: w, height: h} = layout.main, px = D.main.font * k
         ctx.save()
         ctx.shadowColor = T.glow
         ctx.shadowBlur = h * 0.45
@@ -1327,14 +1338,14 @@ function buildTipOfferOverlay(layout, key) {
         ctx.textAlign = 'center'
         ctx.textBaseline = 'middle'
         ctx.fillStyle = 'rgb(48, 24, 0)'
-        const tw = ctx.measureText('Get tip').width, iconW = px * 0.9
-        ctx.fillText('Get tip', x + w / 2 + iconW / 2, y + h / 2 + px * 0.04)
+        const tw = ctx.measureText(D.main.text).width, iconW = px * 0.9
+        ctx.fillText(D.main.text, x + w / 2 + iconW / 2, y + h / 2 + px * 0.04)
         ctx.restore()
         tipOfferSmallBulb(ctx, x + w / 2 - tw / 2 - iconW * 0.2, y + h / 2, px / 100)
     }
-    // 'Keep thinking': dark navy, gold border, cream text.
+    // The other button ('Keep thinking'): dark navy, gold border, cream text.
     {
-        const {x, y, width: w, height: h} = keepThinking
+        const {x, y, width: w, height: h} = layout.other
         ctx.save()
         tipOfferRoundRect(ctx, x, y, w, h, 32 * k)
         ctx.fillStyle = 'rgba(16, 21, 48, 0.85)'
@@ -1342,11 +1353,11 @@ function buildTipOfferOverlay(layout, key) {
         ctx.lineWidth = 5 * k
         ctx.strokeStyle = 'rgb(214, 160, 60)'
         ctx.stroke()
-        ctx.font = clickHintFont(T.buttons.keepFont * k)
+        ctx.font = clickHintFont(D.other.font * k)
         ctx.textAlign = 'center'
         ctx.textBaseline = 'middle'
         ctx.fillStyle = 'rgb(236, 226, 200)'
-        ctx.fillText('Keep thinking', x + w / 2, y + h / 2)
+        ctx.fillText(D.other.text, x + w / 2, y + h / 2)
         ctx.restore()
     }
     ctx.restore()
@@ -1354,17 +1365,17 @@ function buildTipOfferOverlay(layout, key) {
     overlay.key = key
     overlay.builds++
 }
-// Lays the offer out (drawTutorialHints.tipOffer) and returns its painter, or null when no offer is up.
+// Lays the dialog out (drawTutorialHints.tipOffer / tipRestart) and returns its painter, or null when none is up.
 function drawTutorialTipOffer() {
-    const up = typeof TutorialTips !== 'undefined' && TutorialTips.offer && TutorialTips.running &&
-        !TutorialManager.switching && !tutorialResultInterface.visible
-    if (!up) {
+    const kind = typeof TutorialTips !== 'undefined' && !TutorialManager.switching && !tutorialResultInterface.visible ?
+        TutorialTips.dialog : null
+    if (!kind) {
         drawTutorialTipOffer.clock = null
         drawTutorialHints.tipPaint = null
         return null
     }
-    const layout = tipOfferLayout()
-    drawTutorialHints.tipOffer = {getTip: {...layout.getTip}, keepThinking: {...layout.keepThinking}}
+    const layout = tipOfferLayout(kind), D = TIP_OFFER.dialogs[kind]
+    drawTutorialHints[kind === 'offer' ? 'tipOffer' : 'tipRestart'] = {[D.main.name]: {...layout.main}, [D.other.name]: {...layout.other}}
     return ctx => paintTutorialTipOffer(ctx, layout)
 }
 function paintTutorialTipOffer(ctx, layout) {
@@ -1374,7 +1385,7 @@ function paintTutorialTipOffer(ctx, layout) {
     clock.elapsed += Math.max(0, Math.min(50, now - clock.last))
     clock.last = now
     const fade = Math.max(0, Math.min(1, clock.elapsed / TIP_OFFER.fadeMs))
-    const key = [WIDTH, HEIGHT, layout.k, clickHintFontLoaded()].join(',')
+    const key = [layout.kind, WIDTH, HEIGHT, layout.k, clickHintFontLoaded()].join(',')
     if (!tipOfferOverlay || tipOfferOverlay.key !== key || tipOfferOverlay.canvas.width !== WIDTH ||
             tipOfferOverlay.canvas.height !== HEIGHT)
         buildTipOfferOverlay(layout, key)
@@ -1385,26 +1396,35 @@ function paintTutorialTipOffer(ctx, layout) {
     ctx.restore()
     drawTutorialHints.tipPaint = {elapsed: clock.elapsed, fade, builds: tipOfferOverlay.builds, key}
 }
-// A click or tap while the offer is up (events/events.js Events.click): on a button it answers the offer; anywhere else it
-// is swallowed (nothing under the shade is selected). False when no offer is up.
+// A click or tap while the offer or the restart question is up (events/events.js Events.click): on a button it answers;
+// anywhere else it is swallowed (nothing under the shade is selected). False when neither is up.
 function tutorialTipOfferClick(pos) {
-    if (typeof TutorialTips === 'undefined' || !TutorialTips.offer || !TutorialTips.running)
+    const kind = typeof TutorialTips !== 'undefined' ? TutorialTips.dialog : null
+    if (!kind)
         return false
-    const rects = drawTutorialHints.tipOffer
+    const rects = kind === 'offer' ? drawTutorialHints.tipOffer : drawTutorialHints.tipRestart
     const inside = r => r && pos && pos.x >= r.x && pos.x <= r.x + r.width && pos.y >= r.y && pos.y <= r.y + r.height
     if (rects && inside(rects.getTip))
         TutorialTips.getTip()
     else if (rects && inside(rects.keepThinking))
         TutorialTips.keepThinking()
+    else if (rects && inside(rects.restart))
+        TutorialTips.restartWithTip()
+    else if (rects && inside(rects.cancel))
+        TutorialTips.cancelRestart()
     return true
 }
-// A key while the offer is up (events/events.js keydown): Esc is Keep thinking; the game's press keys (Enter, Backspace, Z,
+// A key while the offer or the restart question is up (events/events.js keydown): Esc is Keep thinking / Cancel; the game's press keys (Enter, Backspace, Z,
 // I) wait; the camera keys still work. True when the key was taken.
 function tutorialTipOfferKey(keyCode) {
-    if (typeof TutorialTips === 'undefined' || !TutorialTips.offer || !TutorialTips.running)
+    const kind = typeof TutorialTips !== 'undefined' ? TutorialTips.dialog : null
+    if (!kind)
         return false
     if (keyCode === Events.kEscapeKeycode) {
-        TutorialTips.keepThinking()
+        if (kind === 'offer')
+            TutorialTips.keepThinking()
+        else
+            TutorialTips.cancelRestart()
         return true
     }
     return gameEvent.isPressKeyCode(keyCode)
@@ -1429,7 +1449,7 @@ function drawTipBulb(ctx) {
 // animation does not have the whole interface drawn again; not while something covers the button. One sprite per size.
 // drawTipBulbPulse.paint = {elapsed, pulse, alpha, builds} (null when none).
 function drawTipBulbPulse(ctx) {
-    const covered = TutorialTips.offer || statisticsInterface.visible || barrackInterface.visible || townInterface.visible
+    const covered = TutorialTips.dialog || statisticsInterface.visible || barrackInterface.visible || townInterface.visible
     drawTipBulbPulse.paint = null
     if (drawTipBulb.state !== 'glow' || TutorialTips.bulb !== 'glow') {
         drawTipBulbPulse.clock = null
@@ -1470,8 +1490,10 @@ function drawTipBulbPulse(ctx) {
     ctx.restore()
     drawTipBulbPulse.paint = {elapsed: clock.elapsed, pulse, alpha, builds: sprite.builds}
 }
-// A press on the shown bulb is the button's, not the board's under it. The press itself does nothing yet (TASK-1772 gives the tip).
-function tipBulbPress() {}
+// A press on the shown bulb is the button's, not the board's under it. TASK-1772: it gives the tip, or asks to restart first.
+function tipBulbPress() {
+    TutorialTips.bulbPressed()
+}
 function tipBulbClick(pos) {
     return !!TutorialTips.bulb && tipBulbButton.click(pos)
 }
@@ -1640,7 +1662,7 @@ const TIP_ARROW = {
 let tipStepOverlay = null
 // The active step's screen layout, or null when no step shows.
 function tutorialTipLayout() {
-    if (typeof TutorialTips === 'undefined' || !TutorialTips.running || TutorialTips.offer || TutorialManager.switching ||
+    if (typeof TutorialTips === 'undefined' || !TutorialTips.running || TutorialTips.dialog || TutorialManager.switching ||
             tutorialResultInterface.visible || whooseTurn !== TUTORIAL_HUMAN_SLOT || gameEvent.waitingMode ||
             (typeof turnPlaybackView !== 'undefined' && turnPlaybackView.active))
         return null

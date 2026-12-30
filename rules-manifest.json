@@ -1,7 +1,7 @@
 {
   "format": 1,
   "algorithm": "sha256(path NUL bytes NUL ...)",
-  "rulesVersion": "06c4d1df3ef7500bfde1a08cb695faa3ada9785194740db773317201326ef0fd",
+  "rulesVersion": "7013e054d64a0ffab52d68eb5a38ab9be1c4558c1e32c43d1ca217c95ff7e70e",
   "scripts": [
     {
       "path": "options/assert.js",
@@ -45,8 +45,8 @@
     },
     {
       "path": "options/tutorialManager.js",
-      "sha256": "ebd149b9c455f5263285df0305a48b23be462c6dbb050947c218795b83fdd897",
-      "bytes": 20925
+      "sha256": "4fd504245d836414c0d90aacf45ac775c1bfb836d9027e316a6fc3bbff193935",
+      "bytes": 22787
     },
     {
       "path": "options/save.js",
@@ -150,8 +150,8 @@
     },
     {
       "path": "render/draw.js",
-      "sha256": "519b605b6d1d575878664c37a4a5bd35b507f7d2bf0c82e4328643bbb366837d",
-      "bytes": 112060
+      "sha256": "ad6c4d267075e618ceafd1cbba807dc2e6ff124e0f553a2a426f5db675e765e2",
+      "bytes": 113487
     },
     {
       "path": "interface/entityinterface.js",
@@ -280,8 +280,8 @@
     },
     {
       "path": "events/events.js",
-      "sha256": "35e77d3dd79f54ec6a5a17ad3cd62cd7a8837e490aa393235d4c03ad508deced",
-      "bytes": 29852
+      "sha256": "f754b8042bd23e99b1e96128acbc1f41f43a4ad365e470b64689d16b64e387f2",
+      "bytes": 29948
     },
     {
       "path": "options/onlineHubRows.js",

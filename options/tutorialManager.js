@@ -33,7 +33,12 @@ class TutorialManager {
         const human = map.players[TUTORIAL_HUMAN_SLOT]
         TutorialManager.humanStartsWithTown = !!(human && human.towns && human.towns.length)
         suddenDeathRound = tutorial.suddenDeathRound || TUTORIAL_SUDDEN_DEATH_ROUND
+        // TASK-1772: 'Restart with tip' starts the level with the tip's step 1 up.
+        const withTip = TutorialTips.tipOnStart === id
+        TutorialTips.tipOnStart = null
         GameManager.start(map, true)
+        if (withTip)
+            TutorialTips.showTip()
     }
     // Called after every human move and every turn; true once the tutorial is over.
     static checkResult() {
@@ -226,6 +231,8 @@ class TutorialManager {
 // later; getTip() hides it and makes step 1 active. While a tip is active, a red unit's action from the active step's
 // 'from' onto its 'to' (ActionManager.startAction during Unit.sendInstructions: commandBegin / commandEnd) advances to
 // the next step and the last one ends the tip; any other red action ends it; an Undo of a followed step goes back to it.
+// TASK-1772: a press on the light bulb (bulbPressed) needs no offer and no wait: at the start state it makes step 1 active at
+// once; later in the attempt it asks 'Restart with tip' / 'Cancel' (restartAsk), as the steps hold from the start only.
 // The game loop calls frame(frameTime); tests stop that (hold = true) and drive the clock with advance(ms).
 class TutorialTips {
     static OFFER_AGAIN_MS = 5 * 60 * 1000
@@ -233,6 +240,8 @@ class TutorialTips {
     static FRAME_CAP_MS = 1000
     static hold = false
     static memorySeen = new Set()
+    // The level 'Restart with tip' restarts (TutorialManager.start shows its tip), or null.
+    static tipOnStart = null
     static reset(id) {
         const tutorial = tutorials.find(tutorial => tutorial.id === id)
         TutorialTips.id = id
@@ -242,6 +251,7 @@ class TutorialTips {
         TutorialTips.last = null
         TutorialTips.nextDueMs = TutorialTips.tip ? (TutorialTips.wasSeen(id) ? TutorialTips.OFFER_AGAIN_MS : TutorialTips.tip.delayMs) : Infinity
         TutorialTips.offer = false
+        TutorialTips.restartAsk = false
         TutorialTips.stepIndex = -1
         TutorialTips.followed = []
         TutorialTips.command = null
@@ -271,7 +281,7 @@ class TutorialTips {
             !gameEvent.waitingMode && actionManager.arr.length === 0
     }
     static paused() {
-        if (!TutorialTips.running || TutorialTips.offer || TutorialTips.active || !TutorialTips.redToAct())
+        if (!TutorialTips.running || TutorialTips.dialog || TutorialTips.active || !TutorialTips.redToAct())
             return true
         return typeof document !== 'undefined' && !!document.hidden
     }
@@ -292,10 +302,37 @@ class TutorialTips {
             return null
         return TutorialTips.clockMs >= TutorialTips.tip.delayMs ? 'glow' : 'dim'
     }
+    // The dialog that is up: 'offer' (Get tip / Keep thinking), 'restart' (Restart with tip / Cancel) or null.
+    static get dialog() {
+        if (!TutorialTips.running)
+            return null
+        return TutorialTips.offer ? 'offer' : TutorialTips.restartAsk && TutorialTips.redToAct() ? 'restart' : null
+    }
+    static bulbPressed() {
+        if (!TutorialTips.bulb)
+            return
+        if (TutorialTips.atStart())
+            TutorialTips.showTip()
+        else
+            TutorialTips.restartAsk = true
+    }
+    static restartWithTip() {
+        if (TutorialTips.dialog !== 'restart')
+            return
+        TutorialTips.restartAsk = false
+        TutorialTips.tipOnStart = TutorialTips.id
+        TutorialManager.retry()
+    }
+    static cancelRestart() {
+        TutorialTips.restartAsk = false
+    }
     // Each game loop frame: the wall time since the last frame (at most FRAME_CAP_MS) counts unless paused.
     static frame(now) {
         const last = TutorialTips.last
         TutorialTips.last = now
+        // (red's turn ended under the question: it does not come back with the next one)
+        if (TutorialTips.restartAsk && !TutorialTips.dialog)
+            TutorialTips.restartAsk = false
         if (TutorialTips.hold || last === null || !TutorialTips.running)
             return
         TutorialTips.advance(Math.max(0, Math.min(now - last, TutorialTips.FRAME_CAP_MS)))
@@ -322,8 +359,11 @@ class TutorialTips {
         TutorialTips.nextDueMs = TutorialTips.clockMs + TutorialTips.OFFER_AGAIN_MS
     }
     static getTip() {
-        if (!TutorialTips.offer)
-            return
+        if (TutorialTips.offer)
+            TutorialTips.showTip()
+    }
+    // Step 1 active (the offer's Get tip, the light bulb); the next offer OFFER_AGAIN_MS of thinking later.
+    static showTip() {
         TutorialTips.offer = false
         TutorialTips.nextDueMs = TutorialTips.clockMs + TutorialTips.OFFER_AGAIN_MS
         TutorialTips.stepIndex = 0
@@ -357,6 +397,7 @@ class TutorialTips {
     }
     static redAction(command) {
         ++TutorialTips.actions
+        TutorialTips.restartAsk = false
         if (TutorialTips.offer) {
             // (the overlay takes the clicks; an action anyway answers it like keepThinking)
             TutorialTips.keepThinking()
