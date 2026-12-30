@@ -1,7 +1,7 @@
 {
   "format": 1,
   "algorithm": "sha256(path NUL bytes NUL ...)",
-  "rulesVersion": "9e7f8af5126ebf21ed44ba734cbb3ff783ec6b1381965e068704308cc3388dc3",
+  "rulesVersion": "6178e513493084c43e6ac37a86ac3d3fa3c2b60a44ebf4d8ebb33c0acb75094f",
   "scripts": [
     {
       "path": "options/assert.js",
@@ -35,8 +35,8 @@
     },
     {
       "path": "options/tutorials.js",
-      "sha256": "e06e823223a99f132bb5d41cea56162cb8d530c39df8dc78771e33341324c8b7",
-      "bytes": 60851
+      "sha256": "8923f324c39002884c26de428db271e53770f81499d75d17aefa1f246d58bbec",
+      "bytes": 61034
     },
     {
       "path": "options/tutorialProgress.js",

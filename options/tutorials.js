@@ -372,6 +372,8 @@ function createTutorial3Map() {
     // the army holds, then advance through the breach to capture the town.
     // The map is 11 wide; lakes shelter the rear corners, mountain shoulders frame
     // the field, and bushes mark the flanks without blocking the central siege/withdrawal routes.
+    // The crag (8, 3) stands in front of the upper catapult: catapults fire over it, archers cannot, and it splits
+    // a direct charge, so a rush without the siege loses.
     let wallLine = []
     for (let y = 0; y < 9; ++y) {
         if (y != 3 && y != 4 && y != 5) {
@@ -428,7 +430,7 @@ function createTutorial3Map() {
         ],
         [],
         coordDictionary([[0, 0], [1, 0], [0, 1], [0, 7], [0, 8], [1, 8], [1, 1], [1, 7]]),
-        coordDictionary([[8, 0], [8, 1], [8, 7], [8, 8], [7, 0], [7, 8]]),
+        coordDictionary([[8, 0], [8, 1], [8, 7], [8, 8], [7, 0], [7, 8], [8, 3]]),
         coordDictionary([[2, 0], [3, 1], [2, 8], [3, 7], [6, 1], [6, 7]])
     )
     map.testName = 'tutorial 3'
