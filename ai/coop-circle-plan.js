@@ -11,11 +11,11 @@ const circleGeometry = typeof coopHexLayer === 'function'
     ? {coopHexLayer, coopHexCenter, coopHexMapShape, coopHexLattice}
     : require('./coop-hex-geometry.js')
 
-// Portal categories that live inside the common ring, eight per human plus the per-map extra heavy portals:
-// the core (chaos, siege, heavy, mage; packed in the very centre) and the middle ring (cavalry) around it.
+// Portal categories that live inside the common ring, ten per human plus the per-map extra heavy portals:
+// the core (chaos, siege, heavy, mage; packed in the very centre) and the middle ring (cavalry, brute, ember) around it.
 const COOP_CIRCLE_CORE_CATEGORIES = ['chaos', 'siege', 'heavy', 'mage']
-const COOP_CIRCLE_MIDDLE_CATEGORIES = ['cavalry']
-const COOP_CIRCLE_ELITE_CATEGORIES = ['chaos', 'heavy', 'siege', 'mage', 'cavalry']
+const COOP_CIRCLE_MIDDLE_CATEGORIES = ['cavalry', 'brute', 'ember']
+const COOP_CIRCLE_ELITE_CATEGORIES = ['chaos', 'heavy', 'siege', 'mage', 'cavalry', 'brute', 'ember']
 // Layers the common ring's outer edge moves towards the border from R/2 (less when the towns are close).
 const CIRCLE_RING_SHIFT = 2
 // Minimum hex distance from every human town to a common ring portal.
@@ -53,7 +53,7 @@ const circleEliteCache = new Map()
 const CIRCLE_MIDDLE_LATTICE_PER_PORTAL = 1.25
 const CIRCLE_MIDDLE_CELLS_PER_PORTAL = 4
 
-// Elite portals of one map: 8 per human plus the extra heavy portals.
+// Elite portals of one map: 10 per human plus the extra heavy portals.
 function circleElitePortals(humans, size) {
     const targets = circleScaling(humans, size).counts.portalCategories
     return COOP_CIRCLE_ELITE_CATEGORIES.reduce((sum, c) => sum + targets[c], 0)
@@ -118,7 +118,7 @@ function circleLayerLattice(radius) {
 // from each other, so a ring with fewer cells (a tiny map whose elite core grew
 // for the elite portals) has no site for its last groups.
 const CIRCLE_RING_LATTICE_PER_PORTAL = 2
-// Common ring portals of one map (melee + ranged, 6 per human).
+// Common ring portals of one map (melee + ranged, 4 per human).
 const circleRingPortals = targets => targets.melee + targets.ranged
 
 // Layer bands, from the centre: the core (<= core), a wall layer, the middle
@@ -174,7 +174,7 @@ function circleCapacityAt(humans, size, radius) {
         terrain: {have: playable - reserved, need: terrain.mountains + terrain.lakes + terrain.bushes}
     }
     // Per-human neutral-town 3x3 boxes: two in the common ring on normal/big (after
-    // 3 x 6h ring portal-plus-approach cells), one in the middle ring on big (after the
+    // 3 x 4h ring portal-plus-approach cells), one in the middle ring on big (after the
     // middle portal-plus-approach cells).
     if (size !== 'tiny') rows.ringNeutral = {have: ringCells - 3 * ringPortals, need: 2 * 9 * humans}
     if (size === 'big') rows.eliteNeutral = {have: middleCells - 3 * middlePortals, need: 9 * humans}
@@ -712,9 +712,9 @@ function placeCircleExpansions(plan, starts) {
 // Common ring categories in the per-human deal order; COOP_CIRCLE_ELITE_CATEGORIES
 // fill the elite core.
 const COOP_CIRCLE_RING_CATEGORIES = Object.freeze(['melee', 'ranged'])
-// Per-human ring portal groups: three melee+ranged pairs. Members of a group are at
+// Per-human ring portal groups: two melee+ranged pairs. Members of a group are at
 // hex distance 1-2 from each other; portals of different groups are at hex distance >= CIRCLE_GROUP_GAP.
-const COOP_CIRCLE_RING_GROUPS = Object.freeze([...Array(3)].map(() =>
+const COOP_CIRCLE_RING_GROUPS = Object.freeze([...Array(2)].map(() =>
     Object.freeze({kind: 'pair', categories: Object.freeze(['melee', 'ranged'])})))
 const CIRCLE_GROUP_SPAN = 2
 const CIRCLE_GROUP_GAP = 3
@@ -726,8 +726,8 @@ const CIRCLE_PORTAL_ARC_STEP = 15
 
 // Portals after placeCircleExpansions, in three regions with a wall layer between
 // each pair: core categories (chaos, siege, heavy, mage) packed in the core (layer <= core,
-// centre cells first, touching each other allowed); middle categories (cavalry)
-// in the middle ring [middleInner, E], touching no other portal;
+// centre cells first, touching each other allowed); middle categories (cavalry,
+// brute, ember) in the middle ring [middleInner, E], touching no other portal;
 // common categories in the ring [ringInner, ringOuter], which keeps them at hex
 // distance >= D from every human town. Lattice cells are preferred. Ring portals form
 // COOP_CIRCLE_RING_GROUPS per human: every member within CIRCLE_GROUP_SPAN of

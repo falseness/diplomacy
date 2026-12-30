@@ -1,7 +1,7 @@
 {
   "format": 1,
   "algorithm": "sha256(path NUL bytes NUL ...)",
-  "rulesVersion": "274d69b648d284fabb70c94cf33c87ee619cb01b485f9306eacee3e1d1b3af98",
+  "rulesVersion": "9593f52116d9a541a15e9442980df57799efa3b8506465a7e48b883786f6dc92",
   "scripts": [
     {
       "path": "options/assert.js",
@@ -100,8 +100,8 @@
     },
     {
       "path": "ai/coop-map-scaling.js",
-      "sha256": "b2f740d044780af52700fe5b171c6ce4b3e52ba4620fc9ad42ec67e99f9f9f77",
-      "bytes": 7824
+      "sha256": "f7df48947dba844be7396135992eb36a2cebdfefe96f25a1df6e1c37fc80e370",
+      "bytes": 7794
     },
     {
       "path": "ai/coop-hex-geometry.js",
@@ -110,13 +110,13 @@
     },
     {
       "path": "ai/coop-circle-plan.js",
-      "sha256": "498564eb6c2df22faee1ea038a9c71ef7c132bd9a671c4490591f68786185f8c",
-      "bytes": 76114
+      "sha256": "6a14e7e391bd68f17a409fa2c1fec2e06b5edcf5a8714c1cd138797039d0a27c",
+      "bytes": 76175
     },
     {
       "path": "ai/generateMap.js",
-      "sha256": "b7721bf1a92516221e64e2bd61ac17a0af23bfdf054eedafb178d950b98032b8",
-      "bytes": 189223
+      "sha256": "389436b14ab565ddbb29a556a47ea4d1d3afea545fb1d0f7ba54b089fb53e41a",
+      "bytes": 189235
     },
     {
       "path": "render/loadassets.js",
