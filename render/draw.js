@@ -2047,9 +2047,8 @@ function drawInterface() {
     if (gameSettings.tutorial)
         drawTipBulbPulse(interfaceCtx)
     // The debug mode's FPS counter, the interface's last drawing, changes every few frames: drawn over the cached
-    // interface directly (none in a replay, as before).
-    if (!(typeof replayViewer != 'undefined' && replayViewer))
-        drawDebugFps(interfaceCtx)
+    // interface directly (TASK-1932: in a replay too).
+    drawDebugFps(interfaceCtx)
     // TASK-1704: a game entry's 'Loading…' over the frames before its board is settled (render/loadassets.js
     // drawGameEntryLoading), drawn over the cached interface, as the FPS counter (TASK-1726: in a replay too).
     if (typeof drawGameEntryLoading === 'function')

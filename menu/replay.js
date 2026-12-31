@@ -606,15 +606,20 @@ class ReplayViewer {
         }
         replayViewer = this
         GameManager.clearBasisValues()
-        // Only the camera follows the mouse; clicks and keys do not reach the game.
+        // Only the camera follows the mouse; clicks do not reach the game.
         removeEvents()
         if (!mobilePhone) {
             document.addEventListener('mousemove', mousemove)
             document.addEventListener('wheel', mousewheel)
             // TASK-1907: the camera keys and keyboard zoom work as in a game; no other game key reaches it
+            // but Escape, the debug view (TASK-1932)
             this.onKeydown = event => {
                 if (isEditableTarget(event.target) || gameEvent.keyboardZoom(event))
                     return
+                if (event.keyCode == Events.kEscapeKeycode) {
+                    gameEvent.keyboard(event.keyCode, event.shiftKey, event.repeat, event.timeStamp)
+                    return
+                }
                 gameEvent.keyboardCamera(event.keyCode, event.repeat, event.timeStamp)
             }
             this.onKeyup = event => {
