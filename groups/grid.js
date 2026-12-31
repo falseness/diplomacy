@@ -4179,22 +4179,22 @@ class Grid extends SpritesGroup {
     }
     // One step of the surface cache patch under way (patchSurfaceCache), at most one a frame, not in the frame it was
     // found in, none while the lit view is patched. A board changed since (another state than the patch's), another cache
-    // or a build drops the patch, and the next check patches again or rebuilds.
+    // or a build drops the patch, and the next check patches again or rebuilds. A held frame (holdCacheFrame) counts as a frame.
+    // Returns whether the patch went on (a step made, or the patch dropped).
     surfacePatchStep() {
         const job = this.surfacePatchJob
         if (!job || this.litView?.patch)
-            return
-        if (job.ran === null) {
-            job.ran = this.drawSerial
-            return
+            return false
+        const frame = this.drawSerial + this.cacheHoldFrames
+        if (job.ran === null || job.ran === frame) {
+            job.ran = frame
+            return false
         }
-        if (job.ran === this.drawSerial)
-            return
-        job.ran = this.drawSerial
+        job.ran = frame
         if (job.canvas !== this.surfaceCache || this.surfaceCacheBuild || !this.withLitState(job, () => this.wholeSurfaceMatches(true))) {
             this.surfacePatchJob = undefined
             this.surfaceCacheDirty = true
-            return
+            return true
         }
         // (TASK-1626: with the light map at the cache's resolution, withMapAt)
         this.withMapAt(job.scale, () => SURFACE_PATCH_STEPS[job.step++](this, job))
@@ -4202,6 +4202,7 @@ class Grid extends SpritesGroup {
             this.surfacePatchJob = undefined
             this.surfaceCacheDirty = true
         }
+        return true
     }
     // A stage of the patch on its buffer, clipped to the region with its margin, at the cache's transform (the first stage
     // sets it as a build's does; the others get the same calls).
@@ -4546,13 +4547,18 @@ class Grid extends SpritesGroup {
     }
     // Draws the stand-in over the camera's view on ctx (the camera's world transform); its source or false (none).
     // TASK-1652: unbuilt, as standInSource's (the lit squares not built yet).
+    // TASK-1934: over a cache being patched the changed cells in their new state, as drawSurfaceCache draws them.
     drawStandIn(ctx, unbuilt = false) {
         const source = this.standInSource(unbuilt)
         if (!source)
             return false
         const left = canvas.offset.x, top = canvas.offset.y
-        if (source === 'cache')
+        if (source === 'cache') {
             this.drawSurfaceCacheRect(ctx, left, top, left + width, top + height)
+            const job = this.surfacePatchJob
+            if (job && job.canvas === this.surfaceCache && this.standInMatches(job, ctx))
+                this.drawPatchCells(ctx, job, 'cache')
+        }
         else
             this.drawStandInRect(ctx, left, top, left + width, top + height, source)
         if (source === 'cache')
@@ -11858,6 +11864,8 @@ class Grid extends SpritesGroup {
     // a camera move or zoom, any input (a click, key, wheel or touch), a turn change, a drawAll from elsewhere, the cache's
     // work done or none to do, or after Grid.CACHE_HOLD_MS (then a frame is drawn before the next hold). Grid.cacheHolds
     // false: no hold. Returns whether the frame is held.
+    // TASK-1934: a patch makes one step a frame (surfacePatchStep), a held one too: its task ends when the patch waits for the
+    // next frame, which queues the next task. No hold for a patch waiting for a drawn frame (patchWaitsForDraw).
     holdCacheFrame() {
         let hold = this.cacheHold
         const screen = typeof gameEvent !== 'undefined' ? gameEvent.screen : undefined
@@ -11871,12 +11879,12 @@ class Grid extends SpritesGroup {
                     typeof attackFx !== 'undefined' && attackFx.effects.length || typeof healFx !== 'undefined' && healFx.effects.length ||
                     screen.surfaceMoving || screen.surfaceZooming || screen.zoomGesture || screen.glide || this.litRestUnderWay() ||
                     !(this.surfaceCacheBuild || this.surfaceSplitJob || this.surfacePatchJob || !this.surfaceCache) ||
-                    Grid.zoomQuiet())
+                    this.patchWaitsForDraw() || Grid.zoomQuiet())
                 return false
             watchGridInput()
             hold = this.cacheHold = {start: performance.now(), frames: 0, workMs: 0, tasks: 0, scale: canvas.scale, x: canvas.offset.x,
                 y: canvas.offset.y, inputs: gridInputs, turn: typeof whooseTurn !== 'undefined' ? whooseTurn : null,
-                round: typeof gameRound !== 'undefined' ? gameRound : null, none: false}
+                round: typeof gameRound !== 'undefined' ? gameRound : null, none: false, waiting: false}
             ++this.cacheHolds
             this.cacheHoldTask(hold)
         }
@@ -11886,7 +11894,7 @@ class Grid extends SpritesGroup {
             typeof whooseTurn !== 'undefined' && whooseTurn !== hold.turn || typeof gameRound !== 'undefined' && gameRound !== hold.round ? 'turn' :
             typeof gameLoopFrame === 'undefined' || !gameLoopFrame ? 'direct' :
             typeof turnPlaybackView !== 'undefined' && turnPlaybackView.active ? 'playback' :
-            hold.none ? 'none' : !this.surfaceCacheBuild && !this.surfaceSplitJob && !this.surfacePatchJob && this.surfaceCache ? 'built' :
+            hold.none ? 'none' : this.patchWaitsForDraw() ? 'patch' : !this.surfaceCacheBuild && !this.surfaceSplitJob && !this.surfacePatchJob && this.surfaceCache ? 'built' :
             performance.now() - hold.start >= Grid.CACHE_HOLD_MS ? 'time' : null
         if (why) {
             this.cacheHold = undefined
@@ -11894,12 +11902,23 @@ class Grid extends SpritesGroup {
             this.cacheHoldEnds[why] = (this.cacheHoldEnds[why] || 0) + 1
             return false
         }
+        if (hold.waiting) {
+            hold.waiting = false
+            this.cacheHoldTask(hold)
+        }
         ++hold.frames
         ++this.cacheHoldFrames
         this.cacheHeldFrame = true
         return true
     }
-    // A task of the cache hold's work (holdCacheFrame), the next queued at once while the hold lasts and work is left.
+    // Whether the surface cache patch under way waits for a drawn frame: none has shown its change yet (found by a task between
+    // two frames: a held frame would keep the picture before the change), or the lit view's own patch comes first (litPatchStep).
+    patchWaitsForDraw() {
+        const job = this.surfacePatchJob
+        return !!job && (job.ran === null || !!this.litView?.patch)
+    }
+    // A task of the cache hold's work (holdCacheFrame), the next queued at once while the hold lasts and work is left, or by
+    // the next held frame when the patch waits for one (hold.waiting).
     cacheHoldTask(hold) {
         queueDonorTask(true, gridTask(() => {
             if (this.cacheHold !== hold || this !== grid)
@@ -11909,8 +11928,12 @@ class Grid extends SpritesGroup {
                 // TASK-1544: the stand-in preview first (standInPreviewStep).
                 if (this.standInWanted())
                     this.standInPreviewStep(SURFACE_STEP_MS)
-                else if (this.surfacePatchJob)
-                    this.surfacePatchStep()
+                else if (this.surfacePatchJob) {
+                    if (this.patchWaitsForDraw() || !this.surfacePatchStep()) {
+                        hold.waiting = true
+                        break
+                    }
+                }
                 else if (this.surfaceCacheBuild || !this.surfaceCache) {
                     this.surfaceCacheBuildStep(SURFACE_STEP_MS)
                     if (!this.surfaceCacheBuild && !this.surfaceCache && !this.surfaceSplitJob) {
@@ -11927,7 +11950,7 @@ class Grid extends SpritesGroup {
             hold.workMs += ms
             this.cacheHoldWorkMs += ms
             ++hold.tasks
-            if (this.cacheHold === hold && !hold.none && (this.surfaceCacheBuild || this.surfaceSplitJob || this.surfacePatchJob ||
+            if (this.cacheHold === hold && !hold.none && !hold.waiting && (this.surfaceCacheBuild || this.surfaceSplitJob || this.surfacePatchJob ||
                     !this.surfaceCache))
                 this.cacheHoldTask(hold)
         }))
