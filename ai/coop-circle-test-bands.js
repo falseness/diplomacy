@@ -10,16 +10,22 @@ const layer = (x, y, R) => {
 };
 const onLattice = (x, y) => (((x - (y - Math.floor(x / 2))) % 3) + 3) % 3 === 0;
 
-// Three portal regions, a wall layer between the core and the middle ring, and the distant neutral-town band
-// between the middle and the common ring:
+// Portal regions and bands (layout of client 0f1a7a69 / 99804206, TASK-1939):
 // - core: smallest disc with 3 cells per core portal (chaos, siege, heavy, 3 mage:
-//   6 per human + 2 extra heavy per map; TASK-1899);
-// - middle ring [core + 2, E]: E is the smallest layer whose band holds ceil(1.25 x) lattice
+//   6 per human + 2 extra heavy per map; TASK-1899); chaos and siege pack it, heavy and mage take
+//   layers [4, coreOuter = core + 2] (two layers outside the packing);
+// - middle ring [core + 4, E]: E is the smallest layer whose band holds ceil(1.25 x) lattice
 //   cells and 4 cells per middle portal (2 cavalry, 1 brute, 1 ember per human; TASK-1900);
+//   middle portals may overflow to middleOuter = E + 1;
 // - distant-town band [E + 1, E + 4] (TASK-1901): four layers, the most a 3x3 of offset cells spans;
-// - common ring [E + 5, ringOuter]: ringOuter starts at max(floor(R/2) + 2, E + 5), extended
+//   the one blob wall layer is E + 3;
+// - neutral town sites: near towns centre on the wall layer or one inside it (nearCentre [E + 2, E + 3], client
+//   1a57e3d2); distant towns centre one to three layers outside max(4, core) (distantCentre) with the whole 3x3
+//   inside the middle ring's inner edge. Crowded maps overflow: near towns into (ringOuter - 2, R - 2), distant ones
+//   into [E + 1, E + 4];
+// - common ring [E + 5, ringOuter]: ringOuter starts at max(floor(R/2) + 4, E + 5), extended
 //   outwards while the ring holds fewer than 2 lattice cells per common ring portal (4 per
-//   human: 2 melee, 2 ranged), never past R - 2 - D.
+//   human: 2 melee, 2 ranged), never past R - 2 - D + 2.
 function circleTestBands(R, humans, size) {
     const side = 2 * R + 1, discCells = [], discLattice = [];
     for (let x = 0; x < side; x++) for (let y = 0; y < side; y++) {
@@ -31,15 +37,18 @@ function circleTestBands(R, humans, size) {
     const sum = (list, from, to) => list.slice(from, to + 1).reduce((a, b) => a + (b || 0), 0);
     let core = 0;
     while (core < R && sum(discCells, 0, core) < 3 * (6 * humans + 2)) core++;
-    const middleInner = core + 2, middlePortals = 4 * humans;
+    const middleInner = core + 4, middlePortals = 4 * humans;
     const cellsNeeded = 4 * middlePortals;
     let E = middleInner;
     while (E < R && (sum(discCells, middleInner, E) < cellsNeeded || sum(discLattice, middleInner, E) < Math.ceil(1.25 * middlePortals))) E++;
-    const townInner = E + 1, townOuter = E + 4, ringInner = E + 5, limit = R - 2 - TOWN_DISTANCE[size];
-    let ringOuter = Math.max(Math.floor(R / 2) + 2, ringInner);
+    const townInner = E + 1, townOuter = E + 4, ringInner = E + 5, limit = R - TOWN_DISTANCE[size];
+    let ringOuter = Math.max(Math.floor(R / 2) + 4, ringInner);
     while (ringOuter < limit && sum(discLattice, ringInner, ringOuter) < 2 * 4 * humans) ringOuter++;
     ringOuter = Math.min(ringOuter, limit);
-    return {core, middleInner, E, townInner, townOuter, ringInner, ringOuter};
+    const wall = E + 3, distantFrom = Math.max(4, core) + 1;
+    return {core, middleInner, E, townInner, townOuter, ringInner, ringOuter,
+        coreOuter: core + 2, middleOuter: E + 1, wall,
+        nearCentre: [wall - 1, wall], distantCentre: [distantFrom, distantFrom + 2]};
 }
 
 // Neutral-town deal: ceil(half) of 2/4/5 per human, ceil(n/2) of them near ('gap') and the rest 'distant';
