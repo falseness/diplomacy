@@ -582,7 +582,7 @@ function placeCircleExpansions(plan, starts) {
     const nearestNeutral = d => d.map(di => Math.min(...neutral.map(id => di[id] < 0 ? Infinity : di[id])))
     const box = id => CIRCLE_OFFSETS3.map(o => ({x: id % side + o.x, y: Math.floor(id / side) + o.y}))
     // Candidate sites per kind: whole 3x3 in bounds, inside the radius and off reservations.
-    const {ringOuter, townRing, townInner, townOuter, core} = plan.regions, sites = {gap: [], distant: []}
+    const {ringOuter, townRing, townInner, townOuter, core} = plan.regions, sites = {gap: [], distant: [], gapWide: [], distantWide: []}
     for (let id = 0; id < side * side; id++) {
         if (layerOf(id) > radius) continue
         const cells = box(id)
@@ -590,10 +590,15 @@ function placeCircleExpansions(plan, starts) {
             && !reserved.has(idOf(c)))) continue
         const boxLayers = cells.map(c => layerOf(idOf(c)))
         // Near towns centre two or three layers inside the blob wall's layer; distant towns one to three layers
-        // outside the first heavy/mage layer, between the core portals and the middle ring.
+        // outside the first heavy/mage layer (outside the core on big cores), between the core portals and the middle ring.
         const centre = layerOf(id), wall = circleWallLayers(plan.regions)[0], outerCore = 2 + CIRCLE_CORE_OUTER_SHIFT
         if (centre >= wall - 3 && centre <= wall - 2) sites.gap.push(id)
-        if (centre >= outerCore + 1 && centre <= outerCore + 3 && boxLayers.every(l => l < plan.regions.middleInner)) sites.distant.push(id)
+        const distantFrom = Math.max(outerCore, core) + 1
+        if (centre >= distantFrom && centre <= distantFrom + 2 && boxLayers.every(l => l < plan.regions.middleInner)) sites.distant.push(id)
+        // Crowded maps (many humans) overflow into the wider bands: between the common ring and the town ring, and
+        // between the middle and the common ring.
+        if (boxLayers.every(l => l > ringOuter - CIRCLE_RING_TOWARD && l < townRing)) sites.gapWide.push(id)
+        if (boxLayers.every(l => l >= townInner && l <= townOuter)) sites.distantWide.push(id)
     }
     // Sites clear of the wall layers (circleWallLayers) come first within each
     // candidate list (stable), so the walls keep their planned entrances.
@@ -623,8 +628,9 @@ function placeCircleExpansions(plan, starts) {
         const taken = new Set()
         for (const {i, kind} of dealNeutral()) {
             const hexOf = id => townHex[i][id], owned = id => townHex.every(hex => hex[id] >= hexOf(id))
-            const open = sites[kind].filter(id => !box(id).some(c => taken.has(idOf(c)))
-                && !neutral.some(n => circleHexDistance(cell(id), cell(n)) < CIRCLE_NEUTRAL_SPACING))
+            const isOpen = id => !box(id).some(c => taken.has(idOf(c)))
+                && !neutral.some(n => circleHexDistance(cell(id), cell(n)) < CIRCLE_NEUTRAL_SPACING)
+            const open = sites[kind].filter(isOpen)
             const valid = open.filter(id => circleTownAngleOk(circleAngle(plan, cell(id)), townAngles, i))
             // [candidates, relaxed] tiers, tried in order.
             // Near towns sit on the blob wall, which is further than CIRCLE_GAP_HEX from the towns of big maps: owned
@@ -634,6 +640,9 @@ function placeCircleExpansions(plan, starts) {
                 : [[shuffle(valid.filter(owned)), false], [byHex(shuffle(valid.filter(id => !owned(id))), hexOf), true]]
             // Both kinds sit on short inner rings: when none fits the angle rule, the nearest open site.
             tiers.push([byHex(shuffle(open.filter(id => !valid.includes(id))), hexOf), true])
+            const wide = sites[kind === CIRCLE_NEAR_KIND ? 'gapWide' : 'distantWide'].filter(isOpen)
+            tiers.push([byHex(shuffle(wide.filter(id => owned(id) && circleTownAngleOk(circleAngle(plan, cell(id)), townAngles, i))), hexOf), true],
+                [byHex(shuffle(wide), hexOf), true])
             let placed = false
             const boxOnMiddle = id => box(id).some(c => layerOf(idOf(c)) >= plan.regions.middleInner && layerOf(idOf(c)) <= elite) ? 1 : 0
             search: for (const [candidates, relaxed] of tiers) for (const id of offWallFirst(candidates, kind === CIRCLE_NEAR_KIND ? boxOnMiddle : boxOnWall)) {
