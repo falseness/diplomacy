@@ -13,7 +13,10 @@ function hubSettingsText(settings) {
     return parts.join(' · ')
 }
 
-const HUB_COOP_SIZE_TITLES = {tiny: 'Small map', normal: 'Normal map', big: 'Big map'}
+// TASK-1862: the size's one name, as the setup screens' size slider shows it (menu/menu.js createCoopSizeSlider): a
+// 'Tiny' game is 'Tiny map' in the hub (was 'Small map') and 'size tiny' in its lobby room.
+const COOP_SIZE_NAMES = {tiny: 'Tiny', normal: 'Normal', big: 'Big'}
+const HUB_COOP_SIZE_TITLES = Object.fromEntries(Object.entries(COOP_SIZE_NAMES).map(([size, name]) => [size, name + ' map']))
 
 // Title, mode and tags of a row; competitive titles are the map name, co-op ones the map size.
 function hubSettingsFields(settings) {

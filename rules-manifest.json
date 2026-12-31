@@ -1,7 +1,7 @@
 {
   "format": 1,
   "algorithm": "sha256(path NUL bytes NUL ...)",
-  "rulesVersion": "3bbed207fa10c7d42cd1fdbaad8459a08bdbf3ed0c5fa4fb67586ba38456cc57",
+  "rulesVersion": "2fd6e0f3cdc190506e62f7e008896bc483f6d94db34d8b3fa06d27abfafa0029",
   "scripts": [
     {
       "path": "options/assert.js",
@@ -285,8 +285,8 @@
     },
     {
       "path": "options/onlineHubRows.js",
-      "sha256": "178c95ff651655874abd20a8a86e394c2370c3c44de7f44f2452331d7293a6f8",
-      "bytes": 13467
+      "sha256": "77f1d0bc0b36281ef255b10de759e025d77f28f96a4322fc3becfe1231c8080c",
+      "bytes": 13785
     },
     {
       "path": "menu/slotManager.js",
