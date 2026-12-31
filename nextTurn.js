@@ -242,6 +242,8 @@ function onlineNextTurn() {
         attackFx.endTurn()
 
     timer.pauseAndSaveTime()
+    if (typeof onlineObservation !== 'undefined')
+        onlineObservation.keepOwnDamage()
     actionManager.clear()
     actionLog.clear()
 

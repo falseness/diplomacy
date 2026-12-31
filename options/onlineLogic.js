@@ -294,9 +294,39 @@ const onlineObservation = {
         return !cell.hexagon.unknown && !!this.hexagons.get(x + ',' + y)?.hexagon.unknown && this.ownFog()?.[x][y] > 0
     },
     hidesBuilding(cell) {
-        const key = cell.coord.x + ',' + cell.coord.y
-        return this.board === grid && this.buildings.has(key) &&
-            !(!this.buildings.get(key).sprite && this.unknownGivesWay(cell))
+        const picture = this.buildings.get(cell.coord.x + ',' + cell.coord.y)
+        return this.board === grid && !!picture && !this.portalDestroyed(picture) &&
+            !(!picture.sprite && this.unknownGivesWay(cell))
+    },
+    // TASK-1929: the damage of my own hits of this turn on the pictured portal, which the peer's board does not hold: the hp
+    // before the first of them (its undo record) less the board's; Infinity: they destroyed it. An undone hit has no record.
+    ownPortalDamage(picture) {
+        if (picture.ownDamage !== undefined) return picture.ownDamage
+        const {coord} = picture.sprite, portal = grid.getBuilding(coord)
+        const first = actionManager.arr.find(({building}) => building?.name === 'demonPortal' && coordsEqually(building.coord, coord))
+        return !first ? 0 : portal.isDemonPortal ? first.building.hp - portal.hp : Infinity
+    },
+    // TASK-1929: a pictured portal my own shot destroyed: neither the picture nor its bar is left.
+    portalDestroyed(picture) {
+        const {sprite} = picture
+        return !!sprite?.isDemonPortal && !grid.getBuilding(sprite.coord).isDemonPortal && this.ownPortalDamage(picture) === Infinity
+    },
+    // TASK-1929: before the turn's end clears my undo records: my hits stay counted on the peers' pictures.
+    keepOwnDamage() {
+        if (this.board !== grid) return
+        for (const picture of this.buildings.values())
+            if (picture.sprite?.isDemonPortal) picture.ownDamage = this.ownPortalDamage(picture)
+    },
+    // The bar of a pictured building; a portal's with the peer's hits and mine, never above the board's hp.
+    drawBuildingBars(ctx, picture) {
+        const {sprite} = picture
+        if (!sprite.isDemonPortal) return Entity.prototype.drawBars.call(sprite, ctx)
+        const portal = grid.getBuilding(sprite.coord)
+        const hp = Math.min(sprite.hp - this.ownPortalDamage(picture), portal.isDemonPortal ? portal.hp : Infinity)
+        if (!otherSettings.alwaysDisplayHPBar && hp >= sprite.maxHP) return
+        // (the sprite keeps the peer's hp: attackFx.observedBefore reads the peer's next hit from it)
+        if (sprite.hpBar.paintedHP !== hp) sprite.hpBar.repaintRects(hp)
+        sprite.hpBar.draw(ctx)
     },
     hidesUnit(cell) {
         const key = cell.coord.x + ',' + cell.coord.y
@@ -315,7 +345,8 @@ const onlineObservation = {
     },
     draw(ctx) {
         if (this.board !== grid) return
-        for (const {sprite} of this.buildings.values()) if (sprite) {
+        for (const picture of this.buildings.values()) if (picture.sprite && !this.portalDestroyed(picture)) {
+            const {sprite} = picture
             // As the grid's passes: a demon portal's art is its category's image (imageName), not 'demonPortal'.
             drawCachedImage(ctx, cachedImages[grid.getEntityBodyImageName(sprite)], sprite.pos)
             const cell = grid.getCell(sprite.coord)
@@ -334,8 +365,8 @@ const onlineObservation = {
             drawCachedImage(ctx, grid.getEntityBodyImage(sprite), sprite.pos)
         }
         // Match grid overlays: occupied building bars stay above every unit body.
-        for (const {sprite} of this.buildings.values()) if (sprite)
-            Entity.prototype.drawBars.call(sprite, ctx)
+        for (const picture of this.buildings.values()) if (picture.sprite && !this.portalDestroyed(picture))
+            this.drawBuildingBars(ctx, picture)
     }
 }
 
