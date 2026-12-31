@@ -2062,6 +2062,8 @@ function drawInterfaceTo(interfaceCtx) {
     // A replay has no turn controls of its own: its controls are DOM, its status is drawn here.
     if (typeof replayViewer != 'undefined' && replayViewer) {
         replayViewer.drawOverlay(interfaceCtx)
+        // TASK-1933: opened by the replay controls' 'stats' button.
+        if (statisticsInterface.visible) statisticsInterface.draw(interfaceCtx)
         errorWindow.draw(interfaceCtx)
         interfaceCtx.restore()
         return

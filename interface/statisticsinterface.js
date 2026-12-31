@@ -356,6 +356,14 @@ class StatisticsInterface {
         let h = this.playerInfoMarginY + rowsCount * this.playerInfoHeight + this.cornerRadius / 2
         return h
     }
+    // The open replay viewer (menu/replay.js), else null.
+    get replay() {
+        return typeof replayViewer !== 'undefined' && replayViewer ? replayViewer : null
+    }
+    placeTop(y) {
+        this.pos.y = this.background.y = y
+        this.roundtext.pos.y = this.suddenDeathText.pos.y = y + this.roundtextMarginY
+    }
     updateBigTextSizes() {
         this.roundtext.pos.x = this.pos.x + this.roundtextMarginX
         this.suddenDeathText.pos.x = this.pos.x + this.width - this.roundtextMarginX
@@ -375,6 +383,14 @@ class StatisticsInterface {
                 HEIGHT * 0.72 / Math.ceil((players.length - 1) / this.playersCountInRow))
             this.roundtext.fontSize = this.suddenDeathText.fontSize = Math.max(15, WIDTH * 0.025)
         }
+        const area = this.replay ? this.replay.statisticsArea : null
+        if (area && this.maxHeight > area.height) {
+            const corner = this.cornerRadius / 2
+            const scale = Math.max(0, area.height - corner) / (this.maxHeight - corner)
+            this.playerInfoMarginY *= scale
+            this.playerInfoHeight *= scale
+        }
+        this.placeTop(area ? area.top : -this.background.strokeWidth / 2)
         this.width = this.maxWidth
         // The pause section needs room for its lines: half the screen (at least 460 px), at most the screen's width.
         if (this.pauseShown && this.pauseState)
@@ -400,6 +416,9 @@ class StatisticsInterface {
         const columns = Math.min(this.playersCountInRow, players.length - 1)
         const left = this.pos.x + Math.max(0, (this.width - columns * this.playerInfoWidth) / 2)
 
+        const replay = this.replay
+        const viewer = replay && replay.statisticsViewer
+
         this.playersInfo = []
         this.alliedGolds = this.currentAlliedGolds()
 
@@ -419,7 +438,12 @@ class StatisticsInterface {
             else {
                 text = players[i].info
                 
-                if (isFogOfWar && !gameSettings.coop && i != whooseTurn) {
+                // A replay hides what its 'view as player N' may not know (N's own and N's allies' numbers show; with its
+                // fog off everyone's do), a game what the player to move may not know.
+                if (replay) {
+                    if (viewer !== null && !players[viewer].isAlliedWith(players[i])) text = '???'
+                }
+                else if (isFogOfWar && !gameSettings.coop && i != whooseTurn) {
                     text = '???'
                 }
                 // A partial board's lists hide most of another player's economy.

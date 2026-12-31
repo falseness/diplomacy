@@ -511,9 +511,9 @@ function replayActionText(action) {
 let replayViewer = null
 
 // The controls below the board: step back/forward, play x1/x4, pause, jump to round/turn, fog view,
-// undos shown/compacted, exit.
+// undos shown/compacted, statistics panel, exit.
 class ReplayControls {
-    constructor(session, onExit) {
+    constructor(session, onExit, onStatistics) {
         this.session = session
         const bar = this.container = document.createElement('div')
         bar.id = 'replay-controls'
@@ -555,6 +555,8 @@ class ReplayControls {
         this.undos.addEventListener('change', () => { session.pause(); session.setShowUndos(this.undos.checked) })
         label.append(this.undos, ' show undos')
         bar.append(label)
+        // TASK-1933: opens and closes the statistics panel (drawn on the canvas, under the status line).
+        button('replay-stats', 'stats', onStatistics)
         button('replay-exit', 'exit', onExit)
         this.status = document.createElement('span')
         this.status.id = 'replay-status'
@@ -594,6 +596,7 @@ class ReplayViewer {
     constructor(source, returnTree = null) {
         this.session = new ReplaySession(source)
         this.returnTree = returnTree
+        this.statisticsShown = false
     }
     open() {
         this.savedMoveCamera = otherSettings.moveCameraToUndoTarget
@@ -636,14 +639,39 @@ class ReplayViewer {
         }
         nextTurnPauseInterface.visible = false
         gameEvent.screen.moveToPlayer(players[whooseTurn])
-        this.controls = new ReplayControls(this.session, () => this.close())
-        this.session.onChange = () => this.controls.update()
+        this.controls = new ReplayControls(this.session, () => this.close(), () => this.toggleStatistics())
+        this.session.onChange = () => {
+            this.controls.update()
+            this.refreshStatistics()
+        }
         this.controls.update()
         lastGameFrameTime = undefined
         framesPerSecond = 60
         requestAnimationFrame(gameLoop)
     }
+    toggleStatistics() {
+        this.statisticsShown = !this.statisticsShown
+        this.refreshStatistics()
+    }
+    // Every seek and fog view hides the panel (hideAll): shown again with the board's numbers.
+    refreshStatistics() {
+        if (this.statisticsShown) statisticsInterface.show()
+        else statisticsInterface.hide()
+    }
+    // The player whose knowledge the panel shows, null: everyone's numbers (no fog, or the fog view is off).
+    get statisticsViewer() {
+        const {fogView, fogViewAvailable} = this.session
+        return fogViewAvailable && fogView !== 'off' ? fogView : null
+    }
+    // The canvas rows free for the panel: under the status line, above the controls.
+    get statisticsArea() {
+        const top = HEIGHT * 0.07
+        const bar = this.controls.container.getBoundingClientRect().height * devicePixelRatio
+        return {top, height: HEIGHT * 0.99 - bar - top}
+    }
     close() {
+        this.statisticsShown = false
+        statisticsInterface.hide()
         this.session.pause()
         this.controls.remove()
         otherSettings.moveCameraToUndoTarget = this.savedMoveCamera
