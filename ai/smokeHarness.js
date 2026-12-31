@@ -385,6 +385,10 @@ function loadAiScripts() {
     'ai/runtimeIntegration.js'
   ];
 
+  // As options/gameObjectVariables.js (vectoriseGrid reads the round through it, TASK-1905); a test sets suddenDeathRound.
+  vm.runInContext(`function currentSuddenDeathRound() {
+    return gameSettings.coop?.suddenDeathRound ?? suddenDeathRound
+  }`, context);
   for (const script of scripts) {
     loadScript(script, context);
   }
