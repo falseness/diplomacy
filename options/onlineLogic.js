@@ -330,7 +330,20 @@ const onlineObservation = {
         for (const picture of this.buildings.values())
             if (picture.sprite?.isDemonPortal) picture.ownDamage = this.ownPortalDamage(picture)
     },
-    // The bar (a site's turns badge) of a pictured building; a portal's with the peer's hits and mine, never above the board's hp.
+    // TASK-1937: what a pictured building trains, {name, turns, color}: a portal's next demon (public, by its category and the
+    // round; the badge in the cell's colour, as the grid's), the unit of an ally's town or barrack; null: nothing, an enemy's
+    // training, or a level-of-detail frame (the grid's passes draw none there either).
+    trainedUnit(sprite) {
+        if (grid.lod) return null
+        if (sprite.isDemonPortal) {
+            const next = sprite.nextProduction
+            return next && {name: next.type, turns: next.roundsRemaining}
+        }
+        const unit = sprite.isPreparingManufacture ? sprite.unitProduction : null
+        if (!unit?.notEmpty() || !players[whooseTurn]?.isAlliedWith(sprite.player)) return null
+        return {name: unit.name, turns: unit.turns, color: sprite.player.hexColor}
+    },
+    // The bar and the turns badge (a site's, a trained unit's) of a pictured building.
     drawBuildingBars(ctx, picture) {
         const {sprite} = picture
         // TASK-1860: a site has no hp bar but its turns badge, drawn here: the grid's cell texts are left out of layered
@@ -339,6 +352,14 @@ const onlineObservation = {
             if (!grid.lod) productionPreviewText(sprite.coord, sprite.turns, sprite.player.hexColor).draw(ctx)
             return
         }
+        this.drawBuildingBar(ctx, picture)
+        // Over the bar, as the grid's cell texts.
+        const unit = this.trainedUnit(sprite)
+        if (unit) productionPreviewText(sprite.coord, unit.turns, unit.color).draw(ctx)
+    },
+    // A portal's bar: with the peer's hits and mine, never above the board's hp.
+    drawBuildingBar(ctx, picture) {
+        const {sprite} = picture
         if (!sprite.isDemonPortal) return Entity.prototype.drawBars.call(sprite, ctx)
         const portal = grid.getBuilding(sprite.coord)
         const hp = Math.min(sprite.hp - this.ownPortalDamage(picture), portal.isDemonPortal ? portal.hp : Infinity)
@@ -368,7 +389,11 @@ const onlineObservation = {
             const {sprite} = picture
             // As the grid's passes: a demon portal's art is its category's image (imageName), not 'demonPortal'.
             if (sprite.isBuildingProduction()) drawProductionPreview(ctx, sprite.name, sprite.pos)
-            else drawCachedImage(ctx, cachedImages[grid.getEntityBodyImageName(sprite)], sprite.pos)
+            else {
+                drawCachedImage(ctx, cachedImages[grid.getEntityBodyImageName(sprite)], sprite.pos)
+                const unit = this.trainedUnit(sprite)
+                if (unit) drawProductionPreview(ctx, unit.name, sprite.pos)
+            }
             const cell = grid.getCell(sprite.coord)
             if (cell.unit.notEmpty() && !this.hidesUnit(cell) && !moveTween.isActive(cell.unit)) cell.unit.draw(ctx)
         }

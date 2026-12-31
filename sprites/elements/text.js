@@ -170,7 +170,7 @@ class CoordText extends Sprite {
     // What the text draws around its position: the string, font size, colours and outline width.
     spriteShape() {
         const s = this.shapeOf
-        if (s && !s.shape.dead && s.text === this.text && s.fontSize === this.fontSize && s.color === this.color &&
+        if (s && s.shape && !s.shape.dead && s.text === this.text && s.fontSize === this.fontSize && s.color === this.color &&
                 s.strokeWidth === this.strokeWidth && s.strokeColor === this.strokeColor)
             return s.shape
         const text = String(this.text), fontSize = this.fontSize, strokeWidth = this.strokeWidth
