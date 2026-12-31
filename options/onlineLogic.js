@@ -237,7 +237,10 @@ const onlineObservation = {
             isObservedInspection: true, isUnit: true, coord: {...sprite.coord}, playerColor: sprite.playerColor,
             notEmpty() { return true },
             needInstructions() { return false }, sendInstructions() { return true },
-            removeSelect() { entityInterface.visible = false },
+            removeSelect() {
+                border.visible = false
+                entityInterface.visible = false
+            },
             select() {
                 const info = sprite.info
                 info.canSkipMoves = false
@@ -245,7 +248,8 @@ const onlineObservation = {
                 // Only a shown moves row (own seat or co-op ally, Unit.showsMovesRow) reads 'Hidden'.
                 if (sprite.moves === null && 'moves' in info.info) info.info.moves = 'Hidden / ' + sprite.speed
                 entityInterface.change(info, sprite.player.fullColor)
-                border.clean()
+                // TASK-1931: the cell's outline, as a selected building's (a picture has no reach to draw).
+                Building.prototype.changeBorder.call(sprite)
                 grid.drawLogicText = false
             }
         }
