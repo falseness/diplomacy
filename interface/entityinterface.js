@@ -246,19 +246,24 @@ class EntityInterface {
         for (const button of [this.destroyButton, this.skipMovesButton, this.portalStatsButton, this.portalBackButton,
                 this.townTowerButton, this.townBackButton])
             button.x = this.statIconX
+        // Every bottom button holds its whole text (TASK-1865: 'skip moves' ran out of its 0.11 * WIDTH rect), a
+        // smaller font where it would pass the column's room. The destroy button first: the town buttons sit beside it.
+        const end = this.columnRoom() - 0.04 * h
+        for (const button of [this.destroyButton, this.skipMovesButton, this.portalStatsButton, this.portalBackButton])
+            this.fitBottomButton(button, end)
         // Beside the destroy button of an own town, not under it.
         if (this.destroyButton.canClick)
             this.townTowerButton.x = this.townBackButton.x = this.destroyButton.rect.right + 0.04 * h
-        // The town buttons hold their whole text, a smaller font where it would pass the column's room.
-        const end = this.columnRoom() - 0.04 * h
-        for (const button of [this.townTowerButton, this.townBackButton]) {
-            button.text.fontSize = Math.min(h * 0.1, button.rect.height * 0.7)
-            const width = () => Math.max(0.11 * WIDTH, button.text.width + button.text.fontSize)
-            if (button.x + width() > end)
-                button.text.fontSize *= Math.max(0.25, (end - button.x) / width())
-            button.rect.width = width()
-            button.trimText()
-        }
+        for (const button of [this.townTowerButton, this.townBackButton])
+            this.fitBottomButton(button, end)
+    }
+    fitBottomButton(button, end) {
+        button.text.fontSize = Math.min(this.height * 0.1, button.rect.height * 0.7)
+        const width = () => Math.max(0.11 * WIDTH, button.text.width + button.text.fontSize)
+        if (button.x + width() > end)
+            button.text.fontSize *= Math.max(0.25, (end - button.x) / width())
+        button.rect.width = width()
+        button.trimText()
     }
     // The town/barrack panel opened or closed beside this one.
     refit() {
