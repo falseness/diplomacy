@@ -1314,8 +1314,8 @@ function SetupServerCommunicationLogic(gameID) {
             freeze()
             gameEvent.removeSelection()
             gameEvent.hideAll()
-            // The hub's status line shows the message until the hub is left.
-            menu.onlineHub.notice = FORFEIT_MESSAGE
+            // The hub's status line shows the message until the hub is left or (TASK-1864) the game is listed as finished.
+            menu.onlineHub.setNotice(FORFEIT_MESSAGE, gameID)
             menu.back()
             return ack
         },

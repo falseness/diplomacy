@@ -2295,6 +2295,9 @@ class OnlineHubTree {
         // A one-off message, e.g. a lobby:join error or 'you were removed from the lobby', on its own line over the
         // panels; cleared on leave.
         this.notice = ''
+        // TASK-1864: the game a notice is about ({gameID, text}, the forfeit message): it goes once that game is listed
+        // as finished.
+        this.noticeGame = null
         // 'Signed in as <nickname>' and the notice, for tests; drawn only while signing in (the chip and the notice line
         // draw them once signed in).
         this.status = new Text(NaN, NaN, 1, '', MENU_THEME.text)
@@ -2387,8 +2390,22 @@ class OnlineHubTree {
         if (this.account && this.notice && status.width > WIDTH * 0.96) status.fontSize *= WIDTH * 0.96 / status.width
     }
     startFeed() {
-        this.feed ||= new HubListFeed(onlineSession, rows => this.list.setRows(rows))
+        this.feed ||= new HubListFeed(onlineSession, rows => this.showRows(rows))
         return this.feed.start()
+    }
+    // The feed's rows; the notice about a game (the forfeit message) goes once that game's finished row is listed.
+    showRows(rows) {
+        this.list.setRows(rows)
+        const game = this.noticeGame
+        if (game && this.notice === game.text && rows.some(row => row.kind === 'finished' && row.id === game.gameID))
+            this.setNotice('')
+    }
+    // A notice on the status line (gameID: the game it is about, see showRows); '' clears it.
+    setNotice(text, gameID = null) {
+        this.notice = text
+        this.noticeGame = text && gameID ? {gameID, text} : null
+        this.status.text = this.account ? 'Signed in as ' + this.account.nickname + (text ? ' · ' + text : '') : 'signing in…'
+        this.layout()
     }
     enter() {
         this.list.setRows([])
@@ -2397,6 +2414,7 @@ class OnlineHubTree {
     leave() {
         this.feed?.stop()
         this.notice = ''
+        this.noticeGame = null
     }
     // TASK-1726: a row's card rect as the pressed control ({rect}; my lobby: the return bar's Open button), or null.
     rowControl(row) {
