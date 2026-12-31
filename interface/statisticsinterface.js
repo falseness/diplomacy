@@ -401,6 +401,7 @@ class StatisticsInterface {
         const left = this.pos.x + Math.max(0, (this.width - columns * this.playerInfoWidth) / 2)
 
         this.playersInfo = []
+        this.alliedGolds = this.currentAlliedGolds()
 
         for (let i = 1; i < players.length; ++i) {
             let x = left + this.playerInfoWidth * ((i - 1) % this.playersCountInRow)
@@ -441,7 +442,12 @@ class StatisticsInterface {
             }
         }
     }
+    // The online allies' shown gold: it changes with their actions while the panel is open (TASK-1930).
+    currentAlliedGolds() {
+        return players.filter(player => player.isOnlineAlly).map(player => player.shownGold).join()
+    }
     drawPlayersInfo(ctx) {
+        if (this.alliedGolds !== this.currentAlliedGolds()) this.updatePlayersInfo()
         for (let i = 0; i < this.playersInfo.length; ++i) {
             if (debug)
                 this.playersInfo[i].rect.draw(ctx)

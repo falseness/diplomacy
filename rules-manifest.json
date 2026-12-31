@@ -1,7 +1,7 @@
 {
   "format": 1,
   "algorithm": "sha256(path NUL bytes NUL ...)",
-  "rulesVersion": "25081be6d20ef20b5bbfe99688721767de69fcb93fc82c668f7e96006ee0504a",
+  "rulesVersion": "c0df64f263d178962138048490549633d8e2356819c35871d35ff59b8465e0e8",
   "scripts": [
     {
       "path": "options/assert.js",
@@ -170,8 +170,8 @@
     },
     {
       "path": "interface/statisticsinterface.js",
-      "sha256": "cbf9ceb7f21e2edd93732462065ebfd188f3ccdf393bcc725d263b37b6fece0e",
-      "bytes": 39986
+      "sha256": "48eb08b68e3c0cd7e560d34747e6ac7af73c7f124e2c3b5c753b65986c0c8093",
+      "bytes": 40362
     },
     {
       "path": "interface/nextTurnPause.js",
@@ -500,8 +500,8 @@
     },
     {
       "path": "player.js",
-      "sha256": "197535ceef47743178622bbf145b78113e80f1082d42f23c032d997e49e7e5cf",
-      "bytes": 23181
+      "sha256": "34e67c4fd1c688bafcf268eabc05d051a9dea8d95166ad1ddad36386dda11108",
+      "bytes": 23787
     },
     {
       "path": "ai/players.js",

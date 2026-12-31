@@ -355,8 +355,18 @@ class Player {
     get isNeutral() {
         return false
     }
+    // Another human of my online co-op team: a hidden-information board withholds its gold, the server delivers it apart
+    // (onlineAlliedGold, options/onlineLogic.js; display only).
+    get isOnlineAlly() {
+        const me = players[whooseTurn]
+        return Boolean(gameSettings.isOnline && me && this !== me && me.isAlliedWith(this))
+    }
+    // The gold the statistics panel shows; an ally's as the town panel does (interface/entityinterface.js refreshTown).
+    get shownGold() {
+        return this.isOnlineAlly ? onlineAlliedGold.get(players.indexOf(this)) ?? 'Hidden' : this.gold
+    }
     get info() {
-        return 'gold: ' + this.gold + '\n' +
+        return 'gold: ' + this.shownGold + '\n' +
                 'income: ' + this.income + '\n' +
                 'suburbs: ' + this.suburbsCount + '\n' +
                 'army cost: ' + this.armyCost + '\n' +
