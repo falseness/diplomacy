@@ -19,8 +19,8 @@ const onLattice = (x, y) => (((x - (y - Math.floor(x / 2))) % 3) + 3) % 3 === 0;
 //   middle portals may overflow to middleOuter = E + 1;
 // - distant-town band [E + 1, E + 4] (TASK-1901): four layers, the most a 3x3 of offset cells spans;
 //   the one blob wall layer is E + 3;
-// - neutral town sites: near towns centre on the wall layer or one inside it (nearCentre [E + 2, E + 3], client
-//   1a57e3d2); distant towns centre one to three layers outside max(4, core) (distantCentre) with the whole 3x3
+// - neutral town sites: near towns centre two or three layers inside the wall (nearCentre [E, E + 1], client
+//   d0a9d9ca); distant towns centre one to three layers outside max(4, core) (distantCentre) with the whole 3x3
 //   inside the middle ring's inner edge. Crowded maps overflow: near towns into (ringOuter - 2, R - 2), distant ones
 //   into [E + 1, E + 4];
 // - common ring [E + 5, ringOuter]: ringOuter starts at max(floor(R/2) + 4, E + 5), extended
@@ -48,21 +48,22 @@ function circleTestBands(R, humans, size) {
     const wall = E + 3, distantFrom = Math.max(4, core) + 1;
     return {core, middleInner, E, townInner, townOuter, ringInner, ringOuter,
         coreOuter: core + 2, middleOuter: E + 1, wall,
-        nearCentre: [wall - 1, wall], distantCentre: [distantFrom, distantFrom + 2]};
+        nearCentre: [wall - 3, wall - 2], distantCentre: [distantFrom, distantFrom + 2]};
 }
 
-// Neutral-town deal: ceil(half) of 2/4/5 per human, ceil(n/2) of them near ('gap') and the rest 'distant';
+// Neutral-town deal: ceil(half) of 2/4/5 per human, ceil(n/2) of them near ('gap') and the rest 'distant' (tiny: all near);
 // every human floor/ceil(n/humans) towns, assignments in slot order with kinds ordered gap, distant.
 const PER_HUMAN = {tiny: 2, normal: 4, big: 5};
 const ORDER = ['gap', 'distant'];
 function circleTestNeutralDeal(assignments, humans, size) {
     const n = Math.ceil(humans * PER_HUMAN[size] / 2), near = assignments.filter(a => a.kind === 'gap').length;
+    const nearExpected = size === 'tiny' ? n : Math.ceil(n / 2);
     const perSlot = [...Array(humans)].map((_, i) => assignments.filter(a => a.slot === i + 1).length);
     const sorted = assignments.every((a, k) => !k || assignments[k - 1].slot < a.slot ||
         (assignments[k - 1].slot === a.slot && ORDER.indexOf(assignments[k - 1].kind) <= ORDER.indexOf(a.kind)));
-    const detail = {n, placed: assignments.length, near, nearExpected: Math.ceil(n / 2), perSlot,
+    const detail = {n, placed: assignments.length, near, nearExpected, perSlot,
         kinds: assignments.map(a => `${a.slot}:${a.kind}`)};
-    return {detail, pass: assignments.length === n && near === Math.ceil(n / 2) &&
+    return {detail, pass: assignments.length === n && near === nearExpected &&
         assignments.every(a => ORDER.includes(a.kind)) &&
         perSlot.every(c => c === Math.floor(n / humans) || c === Math.ceil(n / humans)) &&
         perSlot.reduce((a, b) => a + b, 0) === n && sorted};
