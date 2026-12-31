@@ -10362,7 +10362,7 @@ class Grid extends SpritesGroup {
                 this.litTilesQueued = false
                 // (TASK-1630: litSplitHolds drops a split made for another rest snapshot or layer and holds: view.splitJob
                 // read again, else cellSplitStep(undefined) threw 'reading prep'.)
-                if (view !== this.litView || !view.splitJob || view.patch || gameEvent.screen.surfaceZooming || this.litTaskDefers(snapshots, true) ||
+                if (this !== grid || view !== this.litView || !view.splitJob || view.patch || gameEvent.screen.surfaceZooming || this.litTaskDefers(snapshots, true) ||
                         !this.litSplitHolds(view) || !view.splitJob)
                     return
                 if (this.cellSplitStep(view.splitJob, SURFACE_STEP_MS))
@@ -10395,7 +10395,8 @@ class Grid extends SpritesGroup {
             // view's cell layer is behind (the next frame brings it up, followCellLayer; a tile built now would also bring
             // the light map's owners up in the task drawing from it).
             // (TASK-1569: litTaskDefers asked once: it keeps whether this lit task already deferred, litDeferred)
-            const otherView = view !== this.litView
+            // (another level loaded since: this board's cells would be read on the new one, Entity.playerColor)
+            const otherView = this !== grid || view !== this.litView
             const zooming = gameEvent.screen.surfaceZooming && !(Grid.zoomBuildOpen(true) && view.a === this.zoomBuild.level)
             const defers = !otherView && !zooming && this.litTaskDefers(snapshots, true)
             if (otherView || zooming || defers || this.litLayerBehind(view)) {

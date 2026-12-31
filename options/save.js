@@ -30,6 +30,8 @@ class SaveManager {
         if (gameSettings.tutorial)
             return
         updateExternal()
+        // Nature destroyed since the last neutral turn (a flooded or cleared bush) is not saved: it would be back after a load.
+        removeFromArrayIfKilled(nature)
 
         saveGame()
         //console.log("saved")
