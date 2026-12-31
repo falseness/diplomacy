@@ -15,6 +15,18 @@ function getCoopSizeSuddenDeathRound(coop) {
     if (typeof size !== 'string' || !Object.prototype.hasOwnProperty.call(COOP_SCALING_PRESETS, size)) return undefined
     return COOP_SCALING_PRESETS[size].suddenDeathRound
 }
+// TASK-1938: the estimated play time of a generated co-op game of this many humans and size, shown on the setup
+// screens' 'Map size' row: R = the size's suddenDeathRound + 16 rounds, minutes = (450 + (R - 10) * 99 *
+// (0.46 * N + 0.5 * sqrt(N))) / 60, hours rounded to the nearest 0.5 (at least 0.5): '≈1 hour', '≈1.5 hours'.
+function getCoopEstimatedHours(humans, size) {
+    if (typeof size !== 'string' || !Object.prototype.hasOwnProperty.call(COOP_SCALING_PRESETS, size)) {
+        throw new RangeError(`Unknown co-op size: ${size}`)
+    }
+    const rounds = COOP_SCALING_PRESETS[size].suddenDeathRound + 16
+    const minutes = (450 + (rounds - 10) * 99 * (0.46 * humans + 0.5 * Math.sqrt(humans))) / 60
+    const hours = Math.max(0.5, Math.round(minutes / 60 * 2) / 2)
+    return `≈${hours} ${hours === 1 ? 'hour' : 'hours'}`
+}
 // Hex radius presets for the hex co-op map. They are sized for the final elite load, so the
 // size selector stays meaningful; growth may only repair an infeasible preset.
 const COOP_HEX_RADIUS = Object.freeze({
@@ -113,7 +125,7 @@ function getCoopMapScalingFromMetadata(coop) {
 }
 
 if (typeof module !== 'undefined' && module.exports) {
-    module.exports = {getCoopMapScaling, getCoopMapScalingFromMetadata, getCoopSizeSuddenDeathRound, COOP_PORTAL_CATEGORY_ORDER, COOP_EXTRA_HEAVY_PORTALS,
+    module.exports = {getCoopMapScaling, getCoopMapScalingFromMetadata, getCoopSizeSuddenDeathRound, getCoopEstimatedHours, COOP_PORTAL_CATEGORY_ORDER, COOP_EXTRA_HEAVY_PORTALS,
         COOP_HEX_RADIUS, baselineRadius, hexCounts, COOP_TUTORIAL_PORTAL_TYPES, getCoopTutorialDemonType,
         getCoopTutorialNextProduction}
 }
