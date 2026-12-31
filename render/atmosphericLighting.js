@@ -611,6 +611,16 @@ const atmosphericLighting = {
             ctx.closePath()
         }
     },
+    // TASK-1935: while a patch draws a path of many cells uncut (Grid.uncutPatchCells), the world rectangles ({x0, y0, x1, y1})
+    // the centres of the cells it is made of lie in, any of them. null: all.
+    pathWindows: null,
+    inPathWindows(hexagons) {
+        const windows = this.pathWindows
+        return windows ? hexagons.filter(hexagon => {
+            const c = hexagon.calcPos()
+            return windows.some(w => c.x >= w.x0 && c.x <= w.x1 && c.y >= w.y0 && c.y <= w.y1)
+        }) : hexagons
+    },
     // Gradients made once per context and key (the same geometry and stops draw the same pixels), so a
     // rebuild of the light map or the surface cache, or a frame, draws again with the gradients it made
     // before instead of making new ones; at most GRADIENT_CACHE a context (the oldest dropped first).
@@ -1097,6 +1107,10 @@ const atmosphericLighting = {
         g.imageSmoothingQuality = 'low'
         g.fillStyle = g.strokeStyle = '#000'
         g.lineWidth = 1
+        // TASK-1935: cleared too, as a resized canvas is: the board's bounds end within the canvas's last row and column, whose
+        // partly covered pixels a fill over the old ones made more opaque with each redraw.
+        g.setTransform(1, 0, 0, 1, 0, 0)
+        g.clearRect(0, 0, g.canvas.width, g.canvas.height)
         const left = target ? target.left : bounds.left, top = target ? target.top : bounds.top
         g.setTransform(scale, 0, 0, scale, -left * scale, -top * scale)
         return g

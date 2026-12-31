@@ -683,7 +683,7 @@ class Grid extends SpritesGroup {
             memo.set(memoKey, {hexagons, tiles, cells: pairs})
         // Grout under the drawn cells only: hidden cells keep their fog tile.
         if (otherSettings.atmosphericVisuals && (!part || (part.grout ?? part.k === 0)))
-            atmosphericLighting.drawGrout(ctx, hexagons)
+            atmosphericLighting.drawGrout(ctx, atmosphericLighting.inPathWindows(hexagons))
         if (part && !part.n)
             return
         const from = part ? Math.floor(part.k * tiles.length / part.n) : 0
@@ -1187,8 +1187,9 @@ class Grid extends SpritesGroup {
             }
         }
         // Atmospheric fog: all fogged cells in one pass (one grout fill under their variants).
-        if (fogged.length)
-            atmosphericLighting.drawFog(ctx, fogged)
+        const cells = atmosphericLighting.inPathWindows(fogged)
+        if (cells.length)
+            atmosphericLighting.drawFog(ctx, cells)
     }
     // Whether this board's surface cache and lit view rest snapshot are drawn with the cell layer (Grid.liveCellLayer):
     // atmospheric visuals, no online observation (its hexagons and buildings replace the board's).
@@ -2354,7 +2355,7 @@ class Grid extends SpritesGroup {
             const scale = this.surfaceCacheScale, b = this.surfaceCacheBounds
             const m = CELL_RENDER_MARGIN * Math.max(SURFACE_PATCH_MARGIN_MIN, Math.ceil(SURFACE_PATCH_MARGIN * scale))
             const outer = pixelRect(rendered.x - m, rendered.y - m, rendered.x + rendered.w + m, rendered.y + rendered.h + m, W, H)
-            const render = {outer, scale, left: b.left, top: b.top, window: clipWindowOf(outer, W, H, b.left, b.top, scale, 1.05 * basis.r),
+            const render = {inner: rendered, outer, scale, left: b.left, top: b.top, window: clipWindowOf(outer, W, H, b.left, b.top, scale, 1.05 * basis.r),
                 build: {canvas: buffer, ctx: buffer.getContext('2d'), geometry: {scale, cacheWidth: b.width, cacheHeight: b.height},
                     left: b.left, top: b.top, stage: 0, lit: false, atmospheric: true, state: [], overlayCells: []}}
             // First the light map's owners synced in steps of their own (atmosphericLighting.startOwnerSync, up to
@@ -2904,7 +2905,7 @@ class Grid extends SpritesGroup {
         const m = CELL_RENDER_MARGIN * Math.max(SURFACE_PATCH_MARGIN_MIN, Math.ceil(SURFACE_PATCH_MARGIN * scale))
         const outer = pixelRect(rect.x - m, rect.y - m, rect.x + rect.w + m, rect.y + rect.h + m, W, H)
         const geometry = {scale, cacheWidth: b.width, cacheHeight: b.height}
-        const job = {outer, scale, left: b.left, top: b.top, window: clipWindowOf(outer, W, H, b.left, b.top, scale, 1.05 * basis.r),
+        const job = {inner: rect, outer, scale, left: b.left, top: b.top, window: clipWindowOf(outer, W, H, b.left, b.top, scale, 1.05 * basis.r),
             build: {canvas: buffer, ctx: buffer.getContext('2d'), geometry, left: b.left, top: b.top, stage: 0, lit: false,
                 atmospheric: true, state: [], overlayCells: []}}
         const lit = this.withHeldLightMap(scale, () => {
@@ -4207,13 +4208,14 @@ class Grid extends SpritesGroup {
     // A stage of the patch on its buffer, clipped to the region with its margin, at the cache's transform (the first stage
     // sets it as a build's does; the others get the same calls).
     // TASK-1746: a patch of parts (job.parts, patchParts) draws the stage under each part's clip in turn (their outer boxes apart).
+    // TASK-1935: the grout and the fog, each one path of many cells, not cut by that clip (SURFACE_PATCH_PIECES).
     drawSurfacePatchStage(job, stage) {
         const ctx = job.build.ctx, {scale} = job
-        for (const {outer, window} of job.parts || [job]) {
+        const draw = (rect, window, run) => {
             ctx.save()
             ctx.setTransform(1, 0, 0, 1, 0, 0)
             ctx.beginPath()
-            ctx.rect(outer.x, outer.y, outer.w, outer.h)
+            ctx.rect(rect.x, rect.y, rect.w, rect.h)
             ctx.clip()
             ctx.beginPath()
             if (stage !== SURFACE_CACHE_STAGES[0]) {
@@ -4222,12 +4224,46 @@ class Grid extends SpritesGroup {
             }
             atmosphericLighting.clipWindow = window
             try {
-                stage(this, job.build)
+                run(this, job.build)
             } finally {
                 atmosphericLighting.clipWindow = null
+                atmosphericLighting.pathWindows = null
                 ctx.restore()
             }
         }
+        for (const piece of SURFACE_PATCH_PIECES.get(stage) || [{draw: stage}]) {
+            if (piece.uncut) {
+                const cells = job.uncut === undefined ? job.uncut = this.uncutPatchCells(job) : job.uncut
+                if (!cells)
+                    continue
+                atmosphericLighting.pathWindows = cells.windows
+                draw(cells.rect, null, piece.draw)
+            }
+            else
+                for (const {outer, window} of job.parts || [job])
+                    draw(outer, window, piece.draw)
+        }
+    }
+    // TASK-1935: the cells whose one path (the grout, the fog's grout) a patch draws uncut, once for all its parts: those whose
+    // hexagon reaches the region copied from the buffer (their centres in one of windows, atmosphericLighting.pathWindows);
+    // rect, the pixels their hexagons reach, is their clip, which cuts none of them. null: none.
+    // Chromium antialiases a path cut by a clip rectangle unlike the whole one, all along it, not just at the cut: a patched
+    // region's joints and fog edges were up to 5 levels off a whole build's, a little more with each patch. The patch buffer is
+    // the patch's own and only the region is copied from it, so nothing drawn past the region shows.
+    uncutPatchCells(job) {
+        const {scale} = job, {width: W, height: H} = job.build.canvas, reach = 1.1 * basis.r
+        const windows = (job.parts || [job]).map(({inner}) => clipWindowOf(inner, W, H, job.left, job.top, scale, 1.05 * basis.r))
+        let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity
+        for (const row of this.arr)
+            for (const {hexagon} of row) {
+                const c = hexagon.calcPos()
+                if (!windows.some(w => c.x >= w.x0 && c.x <= w.x1 && c.y >= w.y0 && c.y <= w.y1))
+                    continue
+                x0 = Math.min(x0, c.x); y0 = Math.min(y0, c.y); x1 = Math.max(x1, c.x); y1 = Math.max(y1, c.y)
+            }
+        const px = x => (x - job.left) * scale, py = y => (y - job.top) * scale
+        const rect = pixelRect(Math.floor(px(x0 - reach)), Math.floor(py(y0 - reach)), Math.ceil(px(x1 + reach)), Math.ceil(py(y1 + reach)), W, H)
+        return rect && {windows, rect}
     }
     // The patch's last step: its region copied from the buffer into the cache, which now holds the patch's board state.
     finishSurfacePatch(job) {
@@ -14764,6 +14800,19 @@ function litGradientSource() {
 }
 // The surface cache patch's steps (Grid.patchSurfaceCache), one a frame: the light map's region, each stage on the patch
 // buffer, the region copied into the cache.
+// TASK-1935: the stages a surface cache patch draws in pieces (Grid.drawSurfacePatchStage): the stage's calls in its order,
+// those drawing one path of many cells uncut (Grid.uncutPatchCells).
+const SURFACE_PATCH_PIECES = new Map([
+    [SURFACE_CACHE_STAGES[1], [
+        {uncut: true, draw: (grid, build) => grid.drawHexagons(build.ctx, {k: 0, n: 0, grout: true})},
+        {draw: (grid, build) => grid.drawHexagons(build.ctx, {k: 0, n: 1, grout: false})}
+    ]],
+    [SURFACE_CACHE_STAGES[2], [
+        {draw: (grid, build) => atmosphericLighting.drawShadows(build.ctx, grid)},
+        {uncut: true, draw: (grid, build) => { if (isFogOfWar) grid.drawFogOfWar(build.ctx) }},
+        {draw: (grid, build) => mapDepth.renderRim(build.ctx)}
+    ]]
+])
 const SURFACE_PATCH_STEPS = [
     (grid, job) => {
         if (job.light.length && !grid.patchLightMap(job.light, job.lighting, job.scale))
