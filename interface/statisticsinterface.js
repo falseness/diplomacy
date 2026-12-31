@@ -12,6 +12,8 @@ const PAUSE_LOOK = {
         paused: {fill: '#1f2a44', stroke: '#0d1220', text: '#ffffff', label: 'Paused'},
     },
 }
+// TASK-1863: the forfeit row's words for a seat that no other human plays with (the server's LAST_PLAYER answer).
+const LAST_PLAYER_TEXT = 'You are the last player: the game goes on until it is won or lost'
 class StatisticsInterface {
 
     constructor() {
@@ -20,7 +22,9 @@ class StatisticsInterface {
         this.layout()
 
         // An online game's forfeit row under the players (onlineForfeit, options/onlineLogic.js): 'forfeit', then
-        // 'Are you sure?' with 'yes' and 'no'. forfeitState: 'idle' | 'confirm' | 'sending' | 'error'.
+        // 'Are you sure?' with 'yes' and 'no'. forfeitState: 'idle' | 'confirm' | 'sending' | 'error' | 'lastPlayer'
+        // (TASK-1863: no other human plays, so the server refuses a forfeit with LAST_PLAYER: the row says so in words
+        // and offers no button).
         this.forfeitShown = false
         this.forfeitState = 'idle'
         this.forfeitText = new Text(NaN, NaN, 16, 'Are you sure?', 'black')
@@ -289,7 +293,8 @@ class StatisticsInterface {
             return
         this.pauseState = onlinePause.state()
         this.updateSizes()
-        if (this.forfeitShown) this.updateForfeitRow()
+        if (this.forfeitShown && ['idle', 'lastPlayer'].includes(this.forfeitState)) this.resetForfeit()
+        else if (this.forfeitShown) this.updateForfeitRow()
         this.updatePlayersInfo()
     }
     get forfeitRowHeight() {
@@ -310,6 +315,12 @@ class StatisticsInterface {
         }
         this.forfeitText.fontSize = fontSize
         this.forfeitText.pos = {x: this.centerX, y: top + h * 0.3}
+        if (this.forfeitState === 'lastPlayer') {
+            this.forfeitText.pos.y = top + h * 0.5
+            const room = this.width * 0.92
+            if (this.forfeitText.width > room)
+                this.forfeitText.fontSize = Math.max(10, Math.floor(fontSize * room / this.forfeitText.width))
+        }
         const buttonsY = top + h * (this.forfeitState === 'idle' ? 0.5 : 0.68) - buttonHeight / 2
         this.forfeitButton.pos = {x: this.centerX - buttonWidth / 2, y: buttonsY}
         this.yesButton.pos = {x: this.centerX - buttonWidth * 1.15, y: buttonsY}
@@ -322,11 +333,17 @@ class StatisticsInterface {
         this.forfeitText.text = text
         this.updateForfeitRow()
     }
+    // The forfeit row's resting state: 'lastPlayer' while no other human plays (onlineForfeit.lastPlayer), else 'idle'.
+    resetForfeit() {
+        if (typeof onlineForfeit !== 'undefined' && onlineForfeit?.lastPlayer?.())
+            this.setForfeitState('lastPlayer', LAST_PLAYER_TEXT)
+        else this.setForfeitState('idle')
+    }
     askForfeit() {
         this.setForfeitState('confirm')
     }
     cancelForfeit() {
-        this.setForfeitState('idle')
+        this.resetForfeit()
     }
     // 'yes': game:forfeit; on ok onlineForfeit closes the game to the menu, an error stays on this panel.
     async confirmForfeit() {
@@ -334,6 +351,7 @@ class StatisticsInterface {
         this.setForfeitState('sending', 'forfeiting…')
         const ack = await forfeit.send()
         if (ack.ok || forfeit !== onlineForfeit) return
+        if (ack.error === 'LAST_PLAYER') return this.setForfeitState('lastPlayer', LAST_PLAYER_TEXT)
         this.setForfeitState('error', 'Forfeit failed: ' + onlineErrorCode(ack.error))
         this.forfeitButton.canClick = true
     }
@@ -506,7 +524,7 @@ class StatisticsInterface {
         this.pauseState = this.pauseShown ? onlinePause.state() : null
         if (this.pauseShown) onlinePause.onchange = () => this.pauseChanged()
         this.updateSizes()
-        if (this.forfeitShown) this.setForfeitState('idle')
+        if (this.forfeitShown) this.resetForfeit()
         this.updatePlayersInfo()
     }
     hide() {

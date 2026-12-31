@@ -1260,6 +1260,8 @@ function SetupServerCommunicationLogic(gameID) {
     let kicked = false
     // Set by an ok game:forfeit or a forfeited: true board: the server's AI plays this seat.
     let forfeited = false
+    // Set by a LAST_PLAYER game:forfeit answer: nobody else plays, the forfeit is not offered again.
+    let lastPlayerAnswered = false
     // Freezes the board (no more turns from this socket).
     const freeze = () => {
         failed = true
@@ -1274,9 +1276,14 @@ function SetupServerCommunicationLogic(gameID) {
     onlineForfeit = {
         available: () => socket === onlineSocket && !failed && !kicked && !forfeited && !!acceptedBoard &&
             !gameSettings.tutorial && !players[whooseTurn]?.isLost && !onlineGameFinished(),
+        // TASK-1863: no other human seat still plays (the server would answer LAST_PLAYER): the pause state's voters
+        // are the seats not kicked and not forfeited, less the lost ones; or the server already answered LAST_PLAYER.
+        lastPlayer: () => lastPlayerAnswered || (!!pauseState && Number.isSafeInteger(clockBoard?.playerIndex) &&
+            !pauseState.required.some(seat => seat !== clockBoard.playerIndex && players[seat] && !players[seat].isLost)),
         // On ok the game closes to the menu with FORFEIT_MESSAGE; an error leaves the game as it is.
         async send() {
             const ack = await onlineSession.forfeit(gameID)
+            if (!ack.ok && ack.error === 'LAST_PLAYER' && socket === onlineSocket) lastPlayerAnswered = true
             if (!ack.ok || socket !== onlineSocket) return ack
             forfeited = true
             freeze()
