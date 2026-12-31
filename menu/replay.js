@@ -184,6 +184,8 @@ class ReplaySession {
         this.serverTurns = this.recording.turns.every(turn => Number.isInteger(turn.component))
         this.snapshotBoards = new Map()
         this.boardOnline = false
+        // The Grid the last seek left on screen (keepShownGrid).
+        this.shownGrid = null
         this.playTimer = null
         this.speed = 1
         this.buildTimeline()
@@ -396,8 +398,17 @@ class ReplaySession {
             this.position = base - 1
         while (this.position < target)
             this.applyEntry(this.position + 1, animate && this.position + 1 === target)
+        this.keepShownGrid()
         this.applyView()
         this.onChange?.()
+    }
+    // TASK-1859: a turn start loads a board into a new Grid, which has nothing to draw the ground from until its caches are
+    // built (the frames showed the bare grey board meanwhile). The loaded board goes into the Grid shown so far instead, as a
+    // turn playback's does (Grid.takeBoard): only the cells that differ are drawn again.
+    keepShownGrid() {
+        if (this.shownGrid && this.shownGrid !== grid && this.shownGrid.takeBoard?.(grid))
+            grid = this.shownGrid
+        this.shownGrid = grid
     }
     stepForward() {
         if (this.atEnd)

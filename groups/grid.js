@@ -8962,9 +8962,11 @@ class Grid extends SpritesGroup {
             // The light map at the camera's scale is built a step a task (queueLitTiles) while the surface cache stands in.
             // TASK-1571 (Grid.litGroundFill): without the stand-in the frames draw the ground fill meanwhile (drawLitView).
             const standIn = this.litStandIn(ctx), fill = !standIn && Grid.litGroundFill
+            // TASK-1859 (Grid.fillsGround): in a replay the board drawn directly meanwhile, not the fill; the tasks are the same.
+            const waiting = standIn ? {t, cache: true} : Grid.fillsGround() || this.standInSource(true) ? {t, fill: true} : false
             if (!atmosphericLighting.lightMapReady(this) && (standIn || fill)) {
                 this.queueLitTiles(null, t, cw, ch)
-                return standIn ? {t, cache: true} : {t, fill: true}
+                return waiting
             }
             // TASK-1546 (Grid.litViewSteps): a view for a new scale with the surface cache to stand in is made a step at a time
             // by tasks between frames (stepLitView), the frames drawing the stand-in meanwhile; one for the same scale (the board
@@ -8972,7 +8974,7 @@ class Grid extends SpritesGroup {
             if (Grid.litViewSteps && (newScale || this.litViewJob) && (standIn || fill)) {
                 const made = this.stepLitView(ctx, t)
                 if (!made)
-                    return standIn ? {t, cache: true} : {t, fill: true}
+                    return waiting
                 view = this.setLitView(made, cw, ch)
             }
             else
@@ -9015,7 +9017,7 @@ class Grid extends SpritesGroup {
         // TASK-1571 (Grid.litGroundFill): the view is drawn (LIT_FRAME_TILE_CAP built in the frame, the ground fill for the
         // others), not the board live: its tiles are built as a view drawn with a stand-in had them (queueLitTiles' ring, the
         // canvas's first), so not unbuilt (no batch, the surface cache's tasks not waited for as a stand-in).
-        return view.unbuilt = missing > LIT_FRAME_TILES && !Grid.litGroundFill && !this.litStandIn(ctx) && !this.standInSource()
+        return view.unbuilt = missing > LIT_FRAME_TILES && !Grid.fillsGround() && !this.litStandIn(ctx) && !this.standInSource()
     }
     // A board change while the camera rests on the lit view's finished rest snapshot (drawLitView): instead of the view
     // being dropped (a new light map, every visible tile built in the frame, then the snapshot's bands), the snapshot is
@@ -10045,13 +10047,14 @@ class Grid extends SpritesGroup {
                 ++work.missing
                 if (drawn(u, v))
                     ++work.drawn
-                else if (this.litPending(view, u, v))
+                else if (Grid.fillsGround() && this.litPending(view, u, v))
                     ++work.pending
                 else
                     list.push({key: u + ',' + v, far: Math.hypot(u - cu, v - cv)})
             }
         list.sort((a, b) => a.far - b.far)
-        const out = new Set(list.slice(0, Grid.litFrameBudget ? Grid.litFrameTilesFit(this) : LIT_FRAME_TILE_CAP).map(m => m.key))
+        // TASK-1859: none is filled in a replay: the frame builds them all (at most LIT_FRAME_TILES: litTilesUnbuilt).
+        const out = new Set(list.slice(0, !Grid.fillsGround() ? list.length : Grid.litFrameBudget ? Grid.litFrameTilesFit(this) : LIT_FRAME_TILE_CAP).map(m => m.key))
         // TASK-1572 (Grid.litFrameBudget): their offscreen megapixels reserved for the frame (the composes after them fit the rest).
         if (Grid.litFrameBudget)
             Grid.frameTileMpAt = {frame: Grid.frameNo, mp: out.size * LIT_FRAME_TILE_MP}
@@ -11505,7 +11508,7 @@ class Grid extends SpritesGroup {
         // directly (on the 2026-11-06 capture's first pan, no cache for 25 s: 4000-5400 calls, ~750 ms a frame).
         const lit = (!cached || Grid.litGroundFill && this === grid && otherSettings.atmosphericVisuals) && this.drawLitView(ctx)
         // (the cache's tasks then run as for frames drawing its stand-in: prepareSurfaceCache's waiting budget)
-        if (cached && lit)
+        if (cached && (lit || Grid.litGroundFill && !Grid.fillsGround()))
             this.cacheWaitedAt = performance.now()
         if (lit === 'cache')
             return true
@@ -15096,6 +15099,10 @@ Grid.litStandIns = true
 // TASK-1652: the squares a stand-in source covers draw it instead of the fill (Grid.litStandIns); the frame's builds stay
 // LIT_FRAME_TILE_CAP, the others the tasks' and the Worker's, and lit tasks are not deferred for the surface's (litTaskDefers).
 Grid.litGroundFill = true
+// TASK-1859: whether a frame may show the ground fill: not in the replay viewer. Its turns load boards, and at a turn a second
+// or faster the board stayed the bare grey fill for most of the replay; such a frame draws the board directly instead
+// (planLitView, litTilesUnbuilt, litFrameBuilds), the lit view, its tiles and the surface cache built by the same tasks.
+Grid.fillsGround = () => Grid.litGroundFill && !(typeof replayViewer !== 'undefined' && replayViewer)
 // TASK-1571: the stand-in (standInSource: the stale surface cache or its preview, drawStandIn) and the preview under the
 // levels (drawLevelStandIn) only in an active zoom gesture (Grid.zoomGestureNow); false: as before (any frame).
 // TASK-1652: now only for a whole frame's stand-in (drawMapSurface's drawStandIn, drawLevelStandIn's preview on the cache's
