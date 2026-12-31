@@ -72,9 +72,12 @@ const onlineObservation = {
     unitActors: new Map(),
     buildings: new Map(),
     hexagons: new Map(),
+    // ownFog()'s last mask with the state it was made for.
+    ownVision: null,
     clear() {
         this.clearInspection()
         this.board = null
+        this.ownVision = null
         this.round = null
         this.units.clear()
         this.unitActors.clear()
@@ -216,6 +219,7 @@ const onlineObservation = {
         for (const map of [this.hexagons, this.buildings])
             for (const [key, entry] of map) if (!keep.has(entry.actor)) map.delete(key)
         this.board = grid
+        this.ownVision = null
         this.refreshInspection(true)
     },
     clearInspection() {
@@ -264,17 +268,50 @@ const onlineObservation = {
         if (view) { gameEvent.selected = view; view.select() }
         else gameEvent.hideAll()
     },
+    // TASK-1928: the cells the local player's own units and towns see now (Player.accumulateVision, no ally's), counted as
+    // grid.fogOfWar; null without fog of war. Read for every drawn cell under an unknown picture, so it is kept until the
+    // next vision search (grid.newVisionUsedValue), action or undo.
+    ownFog() {
+        const player = players[whooseTurn], action = actionManager.lastAction
+        if (!isFogOfWar || !grid.visionWay || !player) return null
+        const kept = this.ownVision
+        if (kept && kept.board === grid && kept.player === player && kept.action === action &&
+            kept.search === grid.newVisionUsedValue) return kept.fog
+        const viewerFog = grid.fogOfWar
+        try {
+            grid.clearFogOfWarArr()
+            player.accumulateVision(true)
+            this.ownVision = {board: grid, player, action, search: grid.newVisionUsedValue, fog: grid.fogOfWar}
+        } finally {
+            grid.fogOfWar = viewerFog
+        }
+        return this.ownVision.fog
+    },
+    // TASK-1928: a peer's unknown picture (the team without my moves of this turn does not see the cell) gives way while my
+    // own units or towns see the cell and the board knows its contents. A real picture never does.
+    unknownGivesWay(cell) {
+        const {x, y} = cell.coord
+        return !cell.hexagon.unknown && !!this.hexagons.get(x + ',' + y)?.hexagon.unknown && this.ownFog()?.[x][y] > 0
+    },
     hidesBuilding(cell) {
-        return this.board === grid && this.buildings.has(cell.coord.x + ',' + cell.coord.y)
+        const key = cell.coord.x + ',' + cell.coord.y
+        return this.board === grid && this.buildings.has(key) &&
+            !(!this.buildings.get(key).sprite && this.unknownGivesWay(cell))
     },
     hidesUnit(cell) {
-        return this.board === grid && this.units.has(cell.coord.x + ',' + cell.coord.y) &&
-            !(cell.unit.notEmpty() && cell.unit.playerColor === whooseTurn)
+        const key = cell.coord.x + ',' + cell.coord.y
+        if (this.board !== grid || !this.units.has(key) ||
+            (cell.unit.notEmpty() && cell.unit.playerColor === whooseTurn)) return false
+        if (this.units.get(key) || !this.unknownGivesWay(cell)) return true
+        // An allied human's unit always sees its own cell: where the team sees nothing it stands no more (it moved on, and
+        // its picture may be drawn there).
+        return cell.unit.notEmpty() && cell.unit.player.role === 'HUMAN' && cell.unit.player.isAlliedWith(players[whooseTurn])
     },
     hexagonFor(cell) {
         if (this.board !== grid || cell.hexagon.playerColor === whooseTurn ||
                 (cell.unit.notEmpty() && cell.unit.playerColor === whooseTurn)) return null
-        return this.hexagons.get(cell.coord.x + ',' + cell.coord.y)?.hexagon || null
+        const hexagon = this.hexagons.get(cell.coord.x + ',' + cell.coord.y)?.hexagon
+        return hexagon && !(hexagon.unknown && this.unknownGivesWay(cell)) ? hexagon : null
     },
     draw(ctx) {
         if (this.board !== grid) return

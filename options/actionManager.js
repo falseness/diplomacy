@@ -531,6 +531,9 @@ class ActionManager {
         }
         else
             refreshUndoVision()
+        // TASK-1928: my own sight is searched again on the restored board (options/onlineLogic.js).
+        if (typeof onlineObservation !== 'undefined')
+            onlineObservation.ownVision = null
         // TASK-1721: an undone followed tip step is the tutorial tip's active step again.
         if (typeof TutorialTips !== 'undefined')
             TutorialTips.undone()
