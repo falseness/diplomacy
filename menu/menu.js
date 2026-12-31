@@ -796,8 +796,15 @@ class GameSettingsTree {
     }
 }
 
+// TASK-1861: the size of the board generateCoopGame makes for the chosen size and humans: a hexagon of the planned radius R
+// (grown where the preset is too small), 2R+1 cells wide and high, the same for every seed.
+function coopBoardSize(settings) {
+    const side = 2 * circleRadiusPlan(settings.playersSlider.value, settings.sizeSlider.realValue.toLowerCase()).radius + 1
+    return {x: side, y: side}
+}
+
 function drawCoopDimensions(settings, ctx) {
-    const {mapSize} = getCoopMapScaling(settings.playersSlider.value, settings.sizeSlider.realValue.toLowerCase())
+    const mapSize = coopBoardSize(settings)
     new Text(WIDTH * 0.12, HEIGHT * 0.18, WIDTH * 0.04, 'size', MENU_THEME.text, 'left').draw(ctx)
     settings.dimensionsText = new Text(WIDTH * 0.6, HEIGHT * 0.23,
         Math.max(HEIGHT * 0.04, WIDTH * 0.022), `${mapSize.x}×${mapSize.y}`, MENU_THEME.mutedText)
@@ -891,8 +898,7 @@ class SetupSettingsTree extends GameSettingsTree {
         const fog = {icon: 'fog', name: 'Fog of war', hint: 'See only what your units see', control: this.fogOfWarCheckBox}
         if (this.isCoop) return [
             {icon: 'size', name: 'Map size', hint: 'Generated map', control: this.sizeSlider,
-                sub: () => this.dimensionsText.text = sizeText(getCoopMapScaling(this.playersSlider.value,
-                    this.sizeSlider.realValue.toLowerCase()).mapSize)},
+                sub: () => this.dimensionsText.text = sizeText(coopBoardSize(this))},
             {icon: 'people', name: 'Humans', hint: 'Seats for people', control: this.playersSlider,
                 dots: humans => Array.from({length: humans}, (_, i) => {
                     const {r, g, b} = coopPlayerColor(i + 1)
