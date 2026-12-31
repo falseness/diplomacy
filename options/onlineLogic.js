@@ -123,12 +123,13 @@ const onlineObservation = {
             const visibilityChanged = cell.colour === null || localHex.unknown || observedHex?.hexagon.unknown ||
                 (isFogOfWar && !grid.fogOfWar[cell.x][cell.y] && !observedHex && cell.colour !== null)
             const affected = changed.has(key) || visibilityChanged
-            const building = cell.building
-            if (Object.hasOwn(cell, 'building') && (affected || building?.owner === message.actorSeat ||
+            // TASK-1860: a building under construction is the record's 'production', its 'building' null.
+            const building = cell.building, site = building ? null : cell.production
+            if (Object.hasOwn(cell, 'building') && (affected || (building || site)?.owner === message.actorSeat ||
                     this.buildings.get(key)?.actor === message.actorSeat)) {
                 const BuildingClass = building?.name === 'town' ? Town : building?.name === 'demonPortal' ? DemonPortal : building && getClass(building.name)
                 if (!building || BuildingClass) this.buildings.set(key, {actor: message.actorSeat,
-                    sprite: building ? this.sprite(building, cell, BuildingClass, basis.r * 1.4) : null})
+                    sprite: building ? this.sprite(building, cell, BuildingClass, basis.r * 1.4) : site ? this.site(site, cell) : null})
             }
             // Capture trails include cells without a unit. Keep their colours,
             // and remember the actor so undo can restore neutral/previous land.
@@ -166,6 +167,14 @@ const onlineObservation = {
             attackFx.observedAfter(attacks, message, this)
         this.refreshInspection()
         return {observation: true}
+    },
+    // TASK-1860: the picture of a building under construction (a town's or an external one). Its constructor changes no
+    // rule state and nothing registers it: the grid, the towns and externalProduction do not hold it.
+    site(record, cell) {
+        const site = new BuildingProduction(record.turns, production[record.name].cost, getClass(record.name), record.name)
+        site.coord = {x: cell.x, y: cell.y}
+        Object.defineProperty(site, 'playerColor', {value: record.owner ?? cell.colour})
+        return site
     },
     sprite(record, cell, Class, margin) {
         const sprite = Object.create(Class.prototype, Object.fromEntries(
@@ -321,9 +330,15 @@ const onlineObservation = {
         for (const picture of this.buildings.values())
             if (picture.sprite?.isDemonPortal) picture.ownDamage = this.ownPortalDamage(picture)
     },
-    // The bar of a pictured building; a portal's with the peer's hits and mine, never above the board's hp.
+    // The bar (a site's turns badge) of a pictured building; a portal's with the peer's hits and mine, never above the board's hp.
     drawBuildingBars(ctx, picture) {
         const {sprite} = picture
+        // TASK-1860: a site has no hp bar but its turns badge, drawn here: the grid's cell texts are left out of layered
+        // frames and of my fog. None in a level-of-detail frame, as for the grid's own.
+        if (sprite.isBuildingProduction()) {
+            if (!grid.lod) productionPreviewText(sprite.coord, sprite.turns, sprite.player.hexColor).draw(ctx)
+            return
+        }
         if (!sprite.isDemonPortal) return Entity.prototype.drawBars.call(sprite, ctx)
         const portal = grid.getBuilding(sprite.coord)
         const hp = Math.min(sprite.hp - this.ownPortalDamage(picture), portal.isDemonPortal ? portal.hp : Infinity)
@@ -352,7 +367,8 @@ const onlineObservation = {
         for (const picture of this.buildings.values()) if (picture.sprite && !this.portalDestroyed(picture)) {
             const {sprite} = picture
             // As the grid's passes: a demon portal's art is its category's image (imageName), not 'demonPortal'.
-            drawCachedImage(ctx, cachedImages[grid.getEntityBodyImageName(sprite)], sprite.pos)
+            if (sprite.isBuildingProduction()) drawProductionPreview(ctx, sprite.name, sprite.pos)
+            else drawCachedImage(ctx, cachedImages[grid.getEntityBodyImageName(sprite)], sprite.pos)
             const cell = grid.getCell(sprite.coord)
             if (cell.unit.notEmpty() && !this.hidesUnit(cell) && !moveTween.isActive(cell.unit)) cell.unit.draw(ctx)
         }

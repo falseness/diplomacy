@@ -18,11 +18,12 @@ function drawProductionPreview(ctx, imageName, pos, coord, turns) {
 
 // The production preview's turns text of the cell at coord (its own, kept: TASK-1513), set to turns.
 // TASK-1733: also drawn by itself (Grid.drawZoomTexts).
-function productionPreviewText(coord, turns) {
+// color: the owner's, when it is not the board's (TASK-1860: an ally's site on land it took this turn).
+function productionPreviewText(coord, turns, color = grid.getCell(coord).hexColor) {
     const fontSize = CoordText.defaultFontSize, kAllProductionStrokeWidth = fontSize / 5
     // TASK-1513: the cell's own production text is kept and its turns set every frame (it was a new CoordText every
     // frame), so its sprite (SpriteCache) is found again.
-    const cell = grid.getCell(coord), color = cell.hexColor
+    const cell = grid.getCell(coord)
     let text = cell.productionText
     if (!text || text.color !== color || text.fontSize !== fontSize || text.strokeWidth !== kAllProductionStrokeWidth ||
             text.coord.x !== coord.x || text.coord.y !== coord.y)
