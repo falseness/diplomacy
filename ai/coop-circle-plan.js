@@ -189,7 +189,7 @@ function circleCapacityAt(humans, size, radius) {
         nearBandDepth: {have: regions.townRing - regions.ringOuter - 1 + CIRCLE_RING_TOWARD, need: CIRCLE_TOWN_BAND_DEPTH},
         eliteDepth: {have: regions.elite, need: 1},
         townBandDepth: {have: regions.ringInner - regions.elite - 1, need: CIRCLE_TOWN_BAND_DEPTH},
-        townBandCells: {have: townBandCells, need: circleTownBandCells() * circleDistantTowns(counts.neutralTowns)},
+        townBandCells: {have: townBandCells, need: circleTownBandCells() * circleDistantTowns(counts.neutralTowns, size)},
         outsideElite: {have: playable - eliteCells, need: outsideReserved},
         terrain: {have: playable - reserved, need: terrain.mountains + terrain.lakes + terrain.bushes}
     }
@@ -489,7 +489,8 @@ const CIRCLE_EXPANSION_PASSES = 6
 const CIRCLE_NEAR_KIND = 'gap'
 const CIRCLE_DISTANT_KIND = 'distant'
 const CIRCLE_KIND_ORDER = Object.freeze([CIRCLE_NEAR_KIND, CIRCLE_DISTANT_KIND])
-const circleDistantTowns = neutralTowns => Math.floor(neutralTowns / 2)
+// Tiny maps have near towns only.
+const circleDistantTowns = (neutralTowns, size) => size === 'tiny' ? 0 : Math.floor(neutralTowns / 2)
 const CIRCLE_GAP_HEX = Object.freeze({min: 5, max: 9})
 
 // Angle in degrees of a cell seen from the map centre; pixel positions as in circleRingOrder.
@@ -589,10 +590,10 @@ function placeCircleExpansions(plan, starts) {
         if (!cells.every(c => c.x >= 0 && c.y >= 0 && c.x < side && c.y < side && layerOf(idOf(c)) <= radius
             && !reserved.has(idOf(c)))) continue
         const boxLayers = cells.map(c => layerOf(idOf(c)))
-        // Near towns centre on the blob wall's layer or one layer inside it; distant towns one to three layers
+        // Near towns centre two or three layers inside the blob wall's layer; distant towns one to three layers
         // outside the first heavy/mage layer (outside the core on big cores), between the core portals and the middle ring.
         const centre = layerOf(id), wall = circleWallLayers(plan.regions)[0], outerCore = 2 + CIRCLE_CORE_OUTER_SHIFT
-        if (centre >= wall - 1 && centre <= wall) sites.gap.push(id)
+        if (centre >= wall - 3 && centre <= wall - 2) sites.gap.push(id)
         const distantFrom = Math.max(outerCore, core) + 1
         if (centre >= distantFrom && centre <= distantFrom + 2 && boxLayers.every(l => l < plan.regions.middleInner)) sites.distant.push(id)
         // Crowded maps (many humans) overflow into the wider bands: between the common ring and the town ring, and
@@ -610,7 +611,7 @@ function placeCircleExpansions(plan, starts) {
     const neutralAssignments = []
     // One deal of the neutral-town kinds: [{slot index, kind}] in slot order, kinds in CIRCLE_KIND_ORDER.
     const dealNeutral = () => {
-        const n = counts.neutralTowns, near = n - circleDistantTowns(n)
+        const n = counts.neutralTowns, near = n - circleDistantTowns(n, plan.size)
         const kinds = shuffle([...Array(n)].map((_, k) => k < near ? CIRCLE_NEAR_KIND : CIRCLE_DISTANT_KIND))
         const order = shuffle([...Array(humans).keys()])
         return kinds.map((kind, k) => ({i: order[k % humans], kind}))
