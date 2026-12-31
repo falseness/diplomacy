@@ -343,11 +343,9 @@ class BarrackInterface {
         ctx.shadowColor = 'rgba(0,0,0,0.55)'
         ctx.shadowBlur = 0.02 * HEIGHT
         tear()
-        const paper = ctx.createRadialGradient(x0 + w * 0.45, bg.y + h * 0.4, Math.min(w, h) * 0.1, x0 + w / 2,
-            bg.y + h / 2, Math.max(w, h) * 0.75)
-        paper.addColorStop(0, '#f6e9c9')
-        paper.addColorStop(1, '#cfae78')
-        ctx.fillStyle = paper
+        // TASK-1936: its gradients kept (panelGradient), not made again each time the panel is drawn (every purchase and tab).
+        ctx.fillStyle = panelGradient(ctx, 'radial', [x0 + w * 0.45, bg.y + h * 0.4, Math.min(w, h) * 0.1, x0 + w / 2,
+            bg.y + h / 2, Math.max(w, h) * 0.75], [[0, '#f6e9c9'], [1, '#cfae78']])
         ctx.fill()
         ctx.restore()
         tear()
@@ -356,20 +354,13 @@ class BarrackInterface {
         ctx.stroke()
         // Roller: the washed colour shaded round, gold caps (the left one inside the background, the right one at the
         // screen edge).
-        const roll = ctx.createLinearGradient(0, bottom - r, 0, bottom + r)
-        roll.addColorStop(0, dark)
-        roll.addColorStop(0.45, wash)
-        roll.addColorStop(1, dark)
-        ctx.fillStyle = roll
+        ctx.fillStyle = panelGradient(ctx, 'linear', [0, bottom - r, 0, bottom + r], [[0, dark], [0.45, wash], [1, dark]])
         roundedRectPath(ctx, bg.x, bottom - r, bg.width, 2 * r, r)
         ctx.fill()
         for (const ex of [bg.x + r, right]) {
             ctx.beginPath()
             ctx.arc(ex, bottom, r, 0, 2 * Math.PI)
-            const cap = ctx.createRadialGradient(ex - r * 0.3, bottom - r * 0.3, 0, ex, bottom, r)
-            cap.addColorStop(0, '#f6dc9a')
-            cap.addColorStop(1, '#8a6a2a')
-            ctx.fillStyle = cap
+            ctx.fillStyle = panelGradient(ctx, 'radial', [ex - r * 0.3, bottom - r * 0.3, 0, ex, bottom, r], [[0, '#f6dc9a'], [1, '#8a6a2a']])
             ctx.fill()
         }
         ctx.restore()
