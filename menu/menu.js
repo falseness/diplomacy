@@ -1249,7 +1249,7 @@ class LobbyRoomTree {
         if (!this.view.start.enabled) return
         this.status.text = LOBBY_STARTING_TEXT
         const ack = await this.request(lobbyId => onlineSession.startLobby(lobbyId))
-        if (ack && !ack.ok) this.status.text = ack.error === 'NOT_FULL' ? 'waiting for players' : 'could not start'
+        if (ack && !ack.ok) this.status.text = lobbyStartErrorText(ack.error)
     }
     click(pos) {
         for (const button of [...this.buttons]) button.click(pos)

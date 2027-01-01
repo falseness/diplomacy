@@ -1,5 +1,5 @@
 // Online lobby room (server/docs/auth-lobby-protocol.md 3.1-3.4): what the room
-// screen shows for a lobby DTO, and the hub texts of lobby:join errors.
+// screen shows for a lobby DTO, its texts of lobby:start errors and the hub texts of lobby:join errors.
 // No canvas or DOM here; menu/menu.js draws the view. Uses hubSettingsText from
 // options/onlineHubRows.js.
 
@@ -38,10 +38,20 @@ function buildRoomView(lobby, myAccountId) {
 const LOBBY_JOIN_ERROR_TEXT = {
     LOBBY_FULL: 'the lobby is full',
     ALREADY_IN_LOBBY: 'you are already in a lobby',
+    ALREADY_IN_LIVE_GAME: 'you already have a live game: finish or forfeit it first',
     NOT_FOUND: 'the lobby no longer exists',
     UNAUTHENTICATED: 'signed out, sign in again',
     TIMEOUT: 'no answer from the server',
 }
 function lobbyJoinErrorText(error) {
     return LOBBY_JOIN_ERROR_TEXT[error] || 'could not join the lobby'
+}
+
+// Room status text for a lobby:start error code.
+const LOBBY_START_ERROR_TEXT = {
+    NOT_FULL: 'waiting for players',
+    MEMBER_IN_LIVE_GAME: 'a member is in another live game',
+}
+function lobbyStartErrorText(error) {
+    return LOBBY_START_ERROR_TEXT[error] || 'could not start'
 }

@@ -21,6 +21,7 @@ function createLobbyStartOptions(controls) {
 // Status text for a lobby:create error code.
 const CREATE_LOBBY_ERROR_TEXT = {
     ALREADY_IN_LOBBY: 'you are already in a lobby',
+    ALREADY_IN_LIVE_GAME: 'you already have a live game: finish or forfeit it first',
     INVALID_SETTINGS: 'the server rejected these settings',
     INVALID_BOARD: 'the server rejected this map',
     UNAUTHENTICATED: 'signed out, sign in again',
