@@ -1,4 +1,5 @@
-// TASK-2006: what the flood shows on each cell, as in artifacts/concepts/flood/codex/capture.js. Nothing is drawn here.
+// TASK-2006: what the flood shows on each cell, as in artifacts/concepts/flood/codex/capture.js,
+// and the coast's drawing (floodCoastArt).
 // The pictures are assets/atmosphere/sea (ground by depth), sea-art (strokes, bubbles) and surf (the breaking wave).
 
 // TASK-2007: those pictures, requested once the game's own sprites are there (render/loadassets.js) and never waited for. All of
@@ -64,6 +65,7 @@ const FLOOD_BUBBLES = [['bubbles-0', 93, 62], ['bubbles-1', 73, 58], ['bubbles-2
 //     {name, x, y, width, height}: a picture of sea-art, its centre from the cell's centre and its size in hex radii;
 //   a land cell that goes under at this round's end: {waves}: for each side k the picture of surf on it, or null where the
 //     land goes on. 'surf-...' faces the sea, 'edge-...' the map's end; drawn turned by (k - 3) * 60 degrees.
+// shores[x][y]: of a land cell that stays this round, the sides (bits) the sea is over: the quiet shoreline (TASK-2009).
 // Lakes and mountains are land. Only the sea, the map's shape and the round count, never what else stands on a cell, so
 // fog gives nothing away. Each call compares every cell with the last answer's, so call it once a pass, not once a cell;
 // while nothing changed it is the same object.
@@ -98,6 +100,7 @@ function makeFloodLook(kinds, columns, rows) {
     }
     const kindAt = (q, s) => kinds[index(q, s)] ?? FLOOD_END
     const cells = Array.from({length: columns}, () => Array(rows).fill(null))
+    const shores = Array.from({length: columns}, () => Array(rows).fill(0))
     const show = (i, what) => cells[Math.floor(i / rows)][i % rows] = what
 
     // Steps from the nearest land, ring by ring.
@@ -130,7 +133,11 @@ function makeFloodLook(kinds, columns, rows) {
 
     const going = []
     kinds.forEach((kind, i) => {
-        if (kind === FLOOD_LAND && suddenDeathFloodRound(Math.floor(i / rows), i % rows) === gameRound + 1) going.push(i)
+        if (kind !== FLOOD_LAND) return
+        if (suddenDeathFloodRound(Math.floor(i / rows), i % rows) === gameRound + 1) going.push(i)
+        else
+            for (let k = 0; k < 6; ++k)
+                if (kinds[beside(i, k)] === FLOOD_SEA) shores[Math.floor(i / rows)][i % rows] |= 1 << k
     })
     if (going.length) {
         const places = floodCoast(kinds, beside)
@@ -140,7 +147,7 @@ function makeFloodLook(kinds, columns, rows) {
             if (waves.some(Boolean)) show(i, {waves})
         }
     }
-    return {cells}
+    return {cells, shores}
 }
 
 // The coast: every side of land that faces the sea or the map's end, followed clockwise and numbered, so that the surf's
@@ -208,4 +215,108 @@ function floodBoxMeetsCell(x, y, halfWidth, halfHeight) {
     const c = Math.sqrt(3) / 2
     return Math.abs(x) < 1 + halfWidth && Math.abs(y) < c + halfHeight &&
         Math.abs(x * c) + Math.abs(y / 2) < c + halfWidth * c + halfHeight / 2
+}
+
+// TASK-2009: where the wave's pictures lie, from assets/atmosphere/surf/offsets.json: [x, y, width, height] in the files' pixels, 150
+// a hex radius, with the cell's centre at (300, 300), for side 3. (The 'edge-' pictures are not drawn yet: TASK-2010.)
+const FLOOD_SURF = {
+    'surf-000': [81, 167, 179, 137], 'surf-001': [82, 114, 200, 194], 'surf-010': [76, 168, 184, 134], 'surf-011': [79, 113, 202, 190],
+    'surf-100': [79, 167, 217, 166], 'surf-101': [79, 124, 220, 211], 'surf-110': [76, 168, 231, 134], 'surf-111': [85, 143, 213, 160],
+    'surf-200': [76, 167, 191, 194], 'surf-201': [117, 106, 155, 255], 'surf-210': [76, 168, 220, 134], 'surf-211': [99, 105, 197, 198],
+    'surf-300': [75, 168, 154, 149], 'surf-301': [74, 114, 191, 203], 'surf-310': [76, 168, 168, 134], 'surf-311': [76, 115, 189, 188],
+    'surf-400': [79, 168, 168, 161], 'surf-401': [79, 114, 186, 215], 'surf-410': [76, 168, 200, 134], 'surf-411': [85, 115, 193, 188]
+}
+// The pictures of the coast: a wave's, turned to its side, and the quiet shoreline of a cell, each made once for a drawn size.
+const floodCoastArt = {
+    // Pixels a hex radius: the smallest at least as large as drawn, so that a far board's foam is not sampled with gaps.
+    LEVELS: [37.5, 75, 150],
+    // The shoreline, in hex radii inland from the side: its water reaches base, more along the side's middle (amp); layers
+    // [further inland than that, colour], each over the last: the wet sand's shade, the dark rim, the white line, the water.
+    SHORE: {base: 0.07, amp: 0.02, layers: [[0.1, 'rgba(60, 30, 12, 0.13)'], [0.07, 'rgba(60, 30, 12, 0.13)'], [0.045, 'rgba(60, 30, 12, 0.13)'],
+        [0.02, 'rgb(30, 22, 16)'], [0, 'rgb(250, 246, 228)'], [-0.04, 'rgb(40, 140, 164)']]},
+    look: null,
+    pictures: new Map(),
+    // The picture of key at the level for cells px device pixels a radius; kept while look (floodLook()'s answer) is the same.
+    picture(look, key, px, make) {
+        if (this.look !== look) {
+            this.look = look
+            this.pictures.clear()
+        }
+        const level = this.LEVELS.find(level => level >= 0.9 * px) || this.LEVELS.at(-1), id = key + '@' + level
+        let picture = this.pictures.get(id)
+        if (!picture) this.pictures.set(id, picture = make(level))
+        return picture
+    },
+    // A canvas for the box [x0, y0, x1, y1] round a cell's centre (hex radii), its context's unit a hex radius there.
+    canvas([x0, y0, x1, y1], level) {
+        const left = Math.floor(x0 * level) - 1, top = Math.floor(y0 * level) - 1, canvas = document.createElement('canvas')
+        canvas.width = Math.ceil(x1 * level) + 1 - left
+        canvas.height = Math.ceil(y1 * level) + 1 - top
+        const g = canvas.getContext('2d')
+        g.setTransform(level, 0, 0, level, -left, -top)
+        return {g, picture: {canvas, x: left / level, y: top / level, width: canvas.width / level, height: canvas.height / level}}
+    },
+    wave(name, side, level) {
+        const [left, top, width, height] = FLOOD_SURF[name].map((v, i) => (i < 2 ? v - 300 : v) / 150)
+        const turn = (side - 3) * Math.PI / 3, c = Math.cos(turn), s = Math.sin(turn)
+        const corners = [[left, top], [left + width, top], [left, top + height], [left + width, top + height]].map(([x, y]) => [x * c - y * s, x * s + y * c])
+        const xs = corners.map(p => p[0]), ys = corners.map(p => p[1])
+        const {g, picture} = this.canvas([Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)], level)
+        g.rotate(turn)
+        g.imageSmoothingQuality = 'high'
+        g.drawImage(seaPictures.images['surf/' + name], left, top, width, height)
+        return picture
+    },
+    // The shoreline of a cell with the sea over sides (bits). At a side's ends it has one width, and goes round the corner to the
+    // next cell's.
+    shore(sides, level) {
+        const {base, amp, layers} = this.SHORE, apothem = Math.sqrt(3) / 2, {g, picture} = this.canvas([-1.02, -0.89, 1.02, 0.89], level)
+        const corner = k => [Math.cos(k * Math.PI / 3), Math.sin(k * Math.PI / 3)]
+        g.beginPath()
+        for (let k = 0; k < 6; ++k) g.lineTo(...corner(k).map(v => 1.01 * v))
+        g.clip()
+        const end = base - 0.35 * amp
+        for (const [more, colour] of layers) {
+            g.beginPath()
+            for (let k = 0; k < 6; ++k) {
+                if (!(sides >> k & 1)) continue
+                const [ax, ay] = corner(k), [bx, by] = corner(k + 1), nx = (ax + bx) / 2 / apothem, ny = (ay + by) / 2 / apothem
+                g.moveTo(ax + 0.02 * nx, ay + 0.02 * ny)
+                for (let i = 0; i <= 24; ++i) {
+                    const t = i / 24, w = Math.sin(Math.PI * t), d = base + more + amp * (1.5 * w * w - 0.35 + 0.35 * Math.sin(4 * Math.PI * t) * w)
+                    g.lineTo(ax + (bx - ax) * t - d * nx, ay + (by - ay) * t - d * ny)
+                }
+                g.lineTo(bx + 0.02 * nx, by + 0.02 * ny)
+                g.closePath()
+                for (const [x, y] of [[ax, ay], [bx, by]]) {
+                    g.moveTo(x + end + more, y)
+                    g.arc(x, y, end + more, 0, 2 * Math.PI, true)
+                }
+            }
+            g.fillStyle = colour
+            g.fill()
+        }
+        return picture
+    },
+    // The coast of board's cells (x, y) from show(x, y), for the sides where the sea itself is shown: every quiet shoreline, then every wave.
+    draw(ctx, board, range, show) {
+        const look = floodLook(), r = basis.r, t = ctx.getTransform(), px = r * Math.hypot(t.a, t.b), waves = []
+        const put = (c, {canvas, x, y, width, height}) => ctx.drawImage(canvas, c.x + x * r, c.y + y * r, width * r, height * r)
+        for (let i = range.i0; i < range.i1; ++i)
+            for (let j = range.j0; j < range.j1; ++j) {
+                const names = look.cells[i][j]?.waves, shores = look.shores[i][j]
+                if (!names && !shores || !show(i, j)) continue
+                const c = board.arr[i][j].hexagon.calcPos()
+                let sides = 0
+                for (let k = 0; k < 6; ++k) {
+                    if (!(names ? names[k] : shores >> k & 1)) continue
+                    const [q, s] = FLOOD_SIDES[k], x = i + q, over = board.arr[x]?.[j - (i >> 1) + s + (x >> 1)]
+                    if (!over || !atmosphericLighting.seaShown(board, over)) continue
+                    if (names) waves.push([c, names[k], k])
+                    else sides |= 1 << k
+                }
+                if (sides) put(c, this.picture(look, 'shore-' + sides, px, level => this.shore(sides, level)))
+            }
+        for (const [c, name, k] of waves) put(c, this.picture(look, name + '/' + k, px, level => this.wave(name, k, level)))
+    }
 }

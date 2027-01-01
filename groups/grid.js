@@ -857,6 +857,8 @@ class Grid extends SpritesGroup {
         const buildings = layer !== 'units', units = layer !== 'buildings'
         let tmpBuildings = []
         const mark = ctx.sectorCell
+        if (buildings)
+            this.drawFloodCoast(ctx, range)
         for (let i = range.i0; i < range.i1; ++i) {
             for (let j = range.j0; j < range.j1; ++j) {
                 mark?.(i, j)
@@ -938,6 +940,16 @@ class Grid extends SpritesGroup {
         return cell.building instanceof Sea && atmosphericLighting.seaShown(this, cell) &&
             !(typeof gpuRenderer !== 'undefined' && gpuRenderer.recorder?.context === ctx)
     }
+    // TASK-2009: the breaking wave on the coast that goes under at this round's end and the quiet shoreline on every other
+    // (floodCoastArt, render/floodLook.js). A wave reaches over the cells beside its own, so all are drawn at once, before the first
+    // building. Cells in fog have none yet (TASK-2014), nor has the GPU renderer's recording (TASK-2016).
+    drawFloodCoast(ctx, range) {
+        if (!otherSettings.atmosphericVisuals || this !== grid || typeof seaPictures === 'undefined' || !seaPictures.ready() ||
+                typeof gpuRenderer !== 'undefined' && gpuRenderer.recorder?.context === ctx)
+            return
+        floodCoastArt.draw(ctx, this, range, (i, j) => (!isFogOfWar || this.fogOfWar[i][j]) &&
+            !this.observedHexagon(this.arr[i][j]) && !this.observedBuilding(this.arr[i][j]))
+    }
     isCacheableBuilding(building) {
         return building.notEmpty() && !building.isInvisible && !building.isBuildingProduction() &&
             !this.observedBuilding(this.getCell(building.coord))
@@ -989,6 +1001,8 @@ class Grid extends SpritesGroup {
     // TASK-1518: part {k, n}: only the k-th of n runs of the rows (the calls the whole draw makes there, in its order).
     drawEntityBodies(ctx, part) {
         const range = this.drawRange(ctx)
+        if (!part || part.k === 0)
+            this.drawFloodCoast(ctx, range)
         const i0 = part ? range.i0 + Math.floor(part.k * (range.i1 - range.i0) / part.n) : range.i0
         const i1 = part ? range.i0 + Math.floor((part.k + 1) * (range.i1 - range.i0) / part.n) : range.i1
         for (let i = i0; i < i1; ++i) {
