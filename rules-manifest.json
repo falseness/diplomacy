@@ -1,7 +1,7 @@
 {
   "format": 1,
   "algorithm": "sha256(path NUL bytes NUL ...)",
-  "rulesVersion": "15f9ff077cb5ca6b5c7d651690d9a8a28e6bf1bb501e9a03ab2e0232bb60866b",
+  "rulesVersion": "2698416489f61457eb1aaed73fa41a04dcfdb969e7b5cfd3d801d28a00dc57d7",
   "scripts": [
     {
       "path": "options/assert.js",
@@ -155,8 +155,8 @@
     },
     {
       "path": "interface/entityinterface.js",
-      "sha256": "1bf7adca7937055180657572c222836a4e076db5c8efb382cbc9099583ba7ba1",
-      "bytes": 35029
+      "sha256": "75444960f1dbae6a4b0461eb3f1ff9507cedf41b5512da6a7c48f88d7c8cd0ff",
+      "bytes": 36050
     },
     {
       "path": "interface/barrackinterface.js",
@@ -460,8 +460,8 @@
     },
     {
       "path": "sprites/entities/buildings/manufactures/preparingManufacture/preparingManufacture.js",
-      "sha256": "5d95ac8a7a567eb7f7c28dbec615432444d7d5a36d92ee90e5b4282138c93701",
-      "bytes": 2893
+      "sha256": "66a542270a4616d860dbabedccd7ad500a5514afde1dcc78da28ac4933f665dc",
+      "bytes": 2938
     },
     {
       "path": "sprites/entities/buildings/manufactures/preparingManufacture/barrack.js",
@@ -500,8 +500,8 @@
     },
     {
       "path": "player.js",
-      "sha256": "34e67c4fd1c688bafcf268eabc05d051a9dea8d95166ad1ddad36386dda11108",
-      "bytes": 23787
+      "sha256": "1cf30d7f5c5ab735a33e9a72b6dcbe9e6d3d3375661b6ee1a91b78546ea226ec",
+      "bytes": 24073
     },
     {
       "path": "ai/players.js",

@@ -38,8 +38,10 @@ function panelGradient(ctx, kind, args, stops) {
 // TASK-1354: the gold row as a formula 'G + I = T' (I the net income, T the gold next turn). The text keeps an em space
 // where the income icon (the salary icon when I < 0) is drawn, so its readers and the width maths see the icon's room.
 const GOLD_FORMULA_TOTAL = '#8a6a12'
+// gold: a number, or 'Hidden' (Player.shownGold), then the total is '?'.
 function goldFormulaText(gold, income) {
-    return gold + (income < 0 ? ' \u2212 ' : ' + ') + '\u2003' + Math.abs(income) + ' = ' + (gold + income)
+    return gold + (income < 0 ? ' \u2212 ' : ' + ') + '\u2003' + Math.abs(income) + ' = ' +
+        (gold === 'Hidden' ? '?' : gold + income)
 }
 // The formula's parts as text (gold and total 'Hidden' / '?' when hidden), or null for any other text.
 function parseGoldFormula(text) {
@@ -330,6 +332,7 @@ class EntityInterface {
     change(entity, color, portal = null, description = false) {
         this.townInspection = null
         this.fogTown = null
+        this.goldRowObserved = false
         this.portal = portal
         this.portalDescription = description
         this.portalStatsButton.canClick = Boolean(portal && portal.nextProduction && !description)
@@ -385,12 +388,11 @@ class EntityInterface {
         if (observed && !observed.sprite?.isTown?.()) { this.visible = false; townInterface.visible = false; return }
         const owner = observed ? observed.sprite.playerColor : town.playerColor
         const ownerPlayer = players[owner]
-        const gold = !gameSettings.isOnline || owner === whooseTurn ? ownerPlayer.gold :
-            players[whooseTurn]?.isAlliedWith(ownerPlayer) ? onlineAlliedGold.get(owner) : null
+        const gold = ownerPlayer.shownGold
         const token = typeof gold === 'number' && Number.isFinite(gold) ? String(gold) : 'Hidden'
         // Preserve the existing income row and the formula's income, including on reconnect.
         this.visible = true
-        const text = this.entity.info.text.replace(/(gold: )\S+( ([+\u2212]) \u2003(\d+) = )\S+/,
+        const text = this.goldRowText(ownerPlayer, Boolean(observed)).replace(/(gold: )\S+( ([+\u2212]) \u2003(\d+) = )\S+/,
             (_, label, middle, sign, income) => label + token + middle +
                 (token === 'Hidden' ? '?' : gold + (sign === '+' ? +income : -income)))
         if (this.entity.info.text !== text || this.background.color !== ownerPlayer.fullColor.hex) {
@@ -408,6 +410,19 @@ class EntityInterface {
                 townInterface.invalidateRenderCache()
             }
         }
+    }
+    // The shown text with the owner's gold row added or left out (TASK-1983): an open panel's town can change its owner.
+    // The row is the town's last one, before the tower rows; the public panel of a fogged town never has it. A row added for
+    // an observed capture, which the players' incomes do not count yet, is made again once the board has it.
+    goldRowText(owner, observed) {
+        let text = this.entity.info.text
+        const has = /(?:^|\n)gold: /.test(text), again = has && this.goldRowObserved && !observed
+        if (owner.hasGoldRow && (this.fogTown || has && !again)) return text
+        if (has) text = text.replace(/\ngold: [^\n]*/, '')
+        this.goldRowObserved = owner.hasGoldRow && observed
+        if (!owner.hasGoldRow) return text
+        const end = this.townTowerShown ? text.length - this.townTowerText.length - 1 : text.length
+        return text.slice(0, end) + '\ngold: ' + goldFormulaText(owner.shownGold, owner.income) + text.slice(end)
     }
     townInspectionCoord() {
         return this.visible && this.entity.name.text === 'town' ?

@@ -365,6 +365,11 @@ class Player {
     get shownGold() {
         return this.isOnlineAlly ? onlineAlliedGold.get(players.indexOf(this)) ?? 'Hidden' : this.gold
     }
+    // Whether its towns' and barracks' panels have the gold row (TASK-1983): online the client knows only the viewer's and
+    // its allies' gold and whole income.
+    get hasGoldRow() {
+        return !gameSettings.isOnline || this === players[whooseTurn] || this.isOnlineAlly
+    }
     get info() {
         return 'gold: ' + this.shownGold + '\n' +
                 'income: ' + this.income + '\n' +

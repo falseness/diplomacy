@@ -66,7 +66,8 @@ class PreparingManufacture extends Manufacture {
                 this.unitProduction.turns)
         }
         // 'G + I = T': the gold, the net income and the gold next turn (drawn with the income icon, TASK-1354).
-        building.info.gold = goldFormulaText(this.player.gold, this.player.income)
+        if (this.player.hasGoldRow)
+            building.info.gold = goldFormulaText(this.player.shownGold, this.player.income)
         return building
     }
 	unitPreparingLogic() {
