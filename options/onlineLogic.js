@@ -812,7 +812,49 @@ const gameDiffQueue = {
         this.step = null
         this.setSpeed(1)
         this.unwrap()
+        endScreenGate.reset()
     }
+}
+
+// TASK-1961: when a victory / defeat screen may show over a finished game: once the last move's slide, the attack and heal
+// effects, the queued diffs and a playback of AI turns are over and the board has stood still for settleMs, or capMs after
+// the first ask (a stuck animation never hides the result). The caller asks every frame while its result is due; when
+// nothing plays at the first ask, or with the menu's 'animations' off, the answer is yes at once. Reads only: it starts,
+// ends and delays no animation.
+const endScreenGate = {
+    settleMs: 500,
+    capMs: 5000,
+    // This game's first ask; whether an ask since found something playing; the first ask that found it over.
+    firstAsk: null,
+    waited: false,
+    stillSince: null,
+    // Another game (gameDiffQueue.discard, turnPlayback.reset): its end is asked anew.
+    reset() {
+        this.firstAsk = null
+        this.waited = false
+        this.stillSince = null
+    },
+    playing() {
+        return gameDiffQueue.isActive() || gameDiffQueue.busy() ||
+            (typeof turnPlaybackView !== 'undefined' && (turnPlaybackView.isActive() || turnPlaybackView.busy()))
+    },
+    ready(now) {
+        if (!animationsSettingOn())
+            return true
+        if (this.firstAsk === null)
+            this.firstAsk = now
+        if (this.playing()) {
+            this.waited = true
+            this.stillSince = null
+        }
+        else if (this.stillSince === null)
+            this.stillSince = now
+        return now - this.firstAsk >= this.capMs ||
+            this.stillSince !== null && (!this.waited || now - this.stillSince >= this.settleMs)
+    }
+}
+function endScreenReady(now = gameDiffQueue.now()) {
+    return endScreenGate.ready(now)
 }
 
 // Effects of remote diffs (PRD sec. 7.6): a sound, hit flash or highlight of another player's

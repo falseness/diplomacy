@@ -79,6 +79,8 @@ const turnPlayback = {
         // (TASK-1496: a playback still running belongs to the last game: dropped, its board never put back)
         if (typeof turnPlaybackView !== 'undefined')
             turnPlaybackView.discard()
+        if (typeof endScreenGate !== 'undefined')
+            endScreenGate.reset()
         this.recordings = {}
         this.fresh = []
         this.lastHuman = null
