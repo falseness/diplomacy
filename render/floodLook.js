@@ -66,6 +66,7 @@ const FLOOD_BUBBLES = [['bubbles-0', 93, 62], ['bubbles-1', 73, 58], ['bubbles-2
 //   a land cell that goes under at this round's end: {waves}: for each side k the picture of surf on it, or null where the
 //     land goes on. 'surf-...' faces the sea, 'edge-...' the map's end; drawn turned by (k - 3) * 60 degrees.
 // shores[x][y]: of a land cell that stays this round, the sides (bits) the sea is over: the quiet shoreline (TASK-2009).
+// strokes: the sea's strokes and bubbles shown, as floodScatter() lists them.
 // Lakes and mountains are land. Only the sea, the map's shape and the round count, never what else stands on a cell, so
 // fog gives nothing away. Each call compares every cell with the last answer's, so call it once a pass, not once a cell;
 // while nothing changed it is the same object.
@@ -105,7 +106,6 @@ function makeFloodLook(kinds, columns, rows) {
         const [q, s] = axial(i)
         return index(q + FLOOD_SIDES[k][0], s + FLOOD_SIDES[k][1])
     }
-    const kindAt = (q, s) => kinds[index(q, s)] ?? FLOOD_END
     const cells = Array.from({length: columns}, () => Array(rows).fill(null))
     const shores = Array.from({length: columns}, () => Array(rows).fill(0))
     const show = (i, what) => cells[Math.floor(i / rows)][i % rows] = what
@@ -135,8 +135,10 @@ function makeFloodLook(kinds, columns, rows) {
             const j = beside(i, k)
             if (kinds[j] === FLOOD_LAND || kinds[j] === FLOOD_SEA && depthOf(j) < depth) lighter |= 1 << k
         }
-        show(i, {depth, lighter, stroke: depth === 0 ? null : floodStroke(...axial(i), kindAt)})
+        show(i, {depth, lighter, stroke: null})
     })
+    const strokes = !kinds.includes(FLOOD_SEA) ? [] : floodScatter(kinds, columns, rows, index).filter(({clear}) => clear.every(j => kinds[j] === FLOOD_SEA))
+    for (const {i, stroke} of strokes) cells[Math.floor(i / rows)][i % rows].stroke = stroke
 
     const going = []
     kinds.forEach((kind, i) => {
@@ -154,7 +156,7 @@ function makeFloodLook(kinds, columns, rows) {
             if (waves.some(Boolean)) show(i, {waves})
         }
     }
-    return {cells, shores}
+    return {cells, shores, strokes}
 }
 
 // The coast: every side of land that faces the sea or the map's end, followed clockwise and numbered, so that the surf's
@@ -187,41 +189,107 @@ function floodCoast(kinds, beside) {
     return places
 }
 
-// The stroke or bubbles of the sea cell [q, s], or null: chosen by its place alone, so that it stays where it is while the sea
-// grows, and left out where the picture would reach land or the map's end.
-function floodStroke(q, s, kindAt) {
-    let hash = Math.imul(q + 50, 0x9e3779b1) ^ Math.imul(s + 90, 0x85ebca6b)
-    hash = Math.imul(hash ^ hash >>> 15, 0xc2b2ae35)
-    hash = (hash ^ hash >>> 13) >>> 0
-    const pick = (hash >>> 8) % 97
-    let picture, x, y
-    if (pick % 3 === 0) {
-        picture = FLOOD_BUBBLES[(hash >>> 3) % 3]
-        x = ((hash >>> 4) % 9 - 4) * 0.07
-        y = ((hash >>> 12) % 9 - 4) * 0.06
+// TASK-2012: where the board's strokes and bubbles lie: [{i, stroke: cells' stroke of cell i, over: the cells its box lies on,
+// clear: those, the ones whose wave would reach it and the ones beside cell i}]. Worked out once for a map, in the order its rings go
+// under, so that the sea is filled evenly after every flood and nothing moves when it grows: one is shown from the flood that
+// leaves no land in clear.
+const FLOOD_SCATTER = {
+    TRIES: 3, // places tried on each cell
+    BUBBLES: 30, // of 100 tries: bubbles, else a stroke
+    WAVE: 0.66, // how far the surf reaches out to sea from a side
+    END: 0.06, // kept free before the map's end
+    GAP: [0.75, 0.8], // between two pictures, along x and y
+    SAME: 4.2, // between the centres of two of the same picture
+    LEVEL: 0.12 // two heights nearer than this look like one: never more than two such in a row or column
+}
+function floodScatter(kinds, columns, rows, index) {
+    const {center, radius} = gameSettings.mapShape || {}, board = [columns, rows, radius, center?.x, center?.y].join()
+    if (floodScatter.last?.board === board) return floodScatter.last.scatter
+    const {TRIES, BUBBLES, WAVE, END, GAP, SAME, LEVEL} = FLOOD_SCATTER, places = []
+    const hashOf = (q, s, n) => {
+        let hash = Math.imul(q + 50, 0x9e3779b1) ^ Math.imul(s + 90, 0x85ebca6b) ^ Math.imul(n + 1, 0x27d4eb2f)
+        hash = Math.imul(hash ^ hash >>> 15, 0xc2b2ae35)
+        hash = Math.imul(hash ^ hash >>> 13, 0x165667b1)
+        return (hash ^ hash >>> 16) >>> 0
     }
-    else if ((q - s) % 3 === 0) {
-        picture = FLOOD_STROKES[(hash >>> 3) % 6]
-        x = ((hash >>> 9) % 11 - 5) * 0.08
-        y = ((hash >>> 15) % 11 - 5) * 0.13
+    const cycles = Array.from(kinds, (kind, i) => kind === FLOOD_END ? Infinity : suddenDeathFloodCycle(Math.floor(i / rows), i % rows))
+    // visit(j, on) for the cells (j < 0 past the map) a stroke at cell [q, s] needs free of land: those its box lies on (on) or whose
+    // wave would reach it, and those beside its own, as the sea beside land has none. No box with a wave reaches further than this.
+    const around = (q, s, {x, y, width, height}, visit) => {
+        for (let dq = -2; dq <= 2; ++dq)
+            for (let ds = Math.ceil(-1.6 - dq / 2); ds <= 1.6 - dq / 2; ++ds) {
+                const cx = dq * 1.5 - x, cy = (ds + dq / 2) * Math.sqrt(3) - y, j = index(q + dq, s + ds)
+                if (j < 0 || kinds[j] === FLOOD_END) {
+                    if (floodBoxMeetsCell(cx, cy, width / 2, height / 2, END)) visit(-1, true)
+                }
+                else if (floodBoxMeetsCell(cx, cy, width / 2, height / 2, WAVE) || Math.max(Math.abs(dq), Math.abs(ds), Math.abs(dq + ds)) < 2)
+                    visit(j, floodBoxMeetsCell(cx, cy, width / 2, height / 2, 0))
+            }
     }
-    else return null
-    const [name, width, height] = picture
-    // No picture reaches further than two steps.
-    for (let dq = -2; dq <= 2; ++dq)
-        for (let ds = Math.max(-2, -2 - dq); ds <= Math.min(2, 2 - dq); ++ds)
-            if (kindAt(q + dq, s + ds) !== FLOOD_SEA &&
-                floodBoxMeetsCell(dq * 1.5 - x, (ds + dq / 2) * Math.sqrt(3) - y, width / 2, height / 2))
-                return null
-    return {name, x, y, width, height}
+    for (let i = 0; i < kinds.length; ++i) {
+        if (kinds[i] === FLOOD_END) continue
+        const q = Math.floor(i / rows), s = i % rows - (q >> 1)
+        for (let n = 0; n < TRIES; ++n) {
+            const hash = hashOf(q, s, n), order = hashOf(q, s, n + TRIES)
+            const [name, width, height] = hash % 100 < BUBBLES ? FLOOD_BUBBLES[(hash >>> 7) % 3] : FLOOD_STROKES[(hash >>> 7) % 6]
+            const x = ((hash >>> 12) % 101 - 50) / 50 * 0.72, y = ((hash >>> 20) % 101 - 50) / 50 * 0.84, stroke = {name, x, y, width, height}
+            let when = 0
+            around(q, s, stroke, j => when = Math.max(when, j < 0 ? Infinity : cycles[j]))
+            if (when < Infinity) places.push({i, q, s, when, order, px: q * 1.5 + x, py: (s + q / 2) * Math.sqrt(3) + y, stroke})
+        }
+    }
+    places.sort((a, b) => a.when - b.when || a.order - b.order || a.i - b.i)
+    // The pictures put down, by squares as wide as two of the same have to be apart (more than any two others).
+    const taken = new Uint8Array(kinds.length), scatter = [], squares = new Map(), square = v => Math.floor(v / SAME) + 1
+    // The heights of the strokes along a row (from the row's middle) and down a column (from their cells' centres), in order.
+    const lines = {row: Array.from({length: rows}, () => []), column: Array.from({length: columns}, () => [])}
+    const level = (line, at, height) => {
+        const k = line.findIndex(other => other.at > at), from = k < 0 ? line.length : k
+        let run = 1
+        for (let n = from - 1; n >= 0 && Math.abs(line[n].height - height) < LEVEL; --n) ++run
+        for (let n = from; n < line.length && Math.abs(line[n].height - height) < LEVEL; ++n) ++run
+        return run > 2 ? -1 : from
+    }
+    const free = ({px, py, stroke: a}) => {
+        for (let u = square(px) - 1; u <= square(px) + 1; ++u)
+            for (let v = square(py) - 1; v <= square(py) + 1; ++v)
+                for (const {px: ox, py: oy, stroke: b} of squares.get(u * 4096 + v) || []) {
+                    const dx = Math.abs(px - ox), dy = Math.abs(py - oy)
+                    if (dx < (a.width + b.width) / 2 + GAP[0] && dy < (a.height + b.height) / 2 + GAP[1] ||
+                            a.name === b.name && Math.hypot(dx, dy) < SAME)
+                        return false
+                }
+        return true
+    }
+    for (const place of places) {
+        if (taken[place.i] || !free(place)) continue
+        const x = place.q, y = place.i % rows, row = place.py - y * Math.sqrt(3)
+        const inRow = level(lines.row[y], place.px, row), inColumn = level(lines.column[x], place.py, place.stroke.y)
+        if (inRow < 0 || inColumn < 0) continue
+        lines.row[y].splice(inRow, 0, {at: place.px, height: row})
+        lines.column[x].splice(inColumn, 0, {at: place.py, height: place.stroke.y})
+        taken[place.i] = 1
+        const at = square(place.px) * 4096 + square(place.py)
+        if (!squares.has(at)) squares.set(at, [])
+        squares.get(at).push(place)
+        const over = [], clear = []
+        around(place.q, place.s, place.stroke, (j, on) => {
+            clear.push(j)
+            if (on) over.push(j)
+        })
+        scatter.push({i: place.i, stroke: place.stroke, over, clear})
+    }
+    floodScatter.last = {board, scatter}
+    return scatter
 }
 
-// Whether an upright box round (0, 0) and the cell with its centre at (x, y) overlap; in hex radii, halves of the box's size.
+// Whether an upright box round (0, 0) and the cell with its centre at (x, y), each side moved out by more, overlap; in hex radii,
+// halves of the box's size.
 // Two convex shapes are apart when they are along x or along the normal of one of their sides.
-function floodBoxMeetsCell(x, y, halfWidth, halfHeight) {
+function floodBoxMeetsCell(x, y, halfWidth, halfHeight, more) {
     const c = Math.sqrt(3) / 2
-    return Math.abs(x) < 1 + halfWidth && Math.abs(y) < c + halfHeight &&
-        Math.abs(x * c) + Math.abs(y / 2) < c + halfWidth * c + halfHeight / 2
+    return Math.abs(x) < 1 + more / c + halfWidth && Math.abs(y) < c + more + halfHeight &&
+        Math.abs(x * c) + Math.abs(y / 2) < c + more + halfWidth * c + halfHeight / 2
 }
 
 // TASK-2009: where the wave's pictures lie, from assets/atmosphere/surf/offsets.json: [x, y, width, height] in the files' pixels, 150
@@ -322,41 +390,73 @@ const floodCoastArt = {
         const [q, s] = FLOOD_SIDES[k], x = i + q, over = board.arr[x]?.[j - (i >> 1) + s + (x >> 1)]
         return !!over && atmosphericLighting.seaShown(board, over)
     },
+    // TASK-2012: whether a stroke is drawn: all the cells it lies on show the sea (and show(i, j), the pass's own rule, holds), so
+    // that none lies half on a cell in fog.
+    strokeShown(board, {over}, show) {
+        const rows = board.arr[0].length
+        return over.every(j => {
+            const x = Math.floor(j / rows), y = j % rows
+            return (!show || show(x, y)) && atmosphericLighting.seaShown(board, board.arr[x][y])
+        })
+    },
+    stroke(name, width, height, level) {
+        const {g, picture} = this.canvas([-width / 2, -height / 2, width / 2, height / 2], level)
+        g.imageSmoothingQuality = 'high'
+        g.drawImage(seaPictures.images['sea-art/' + name], -width / 2, -height / 2, width, height)
+        return picture
+    },
     // TASK-2011: what the flood shows on each of board's cells, a number a cell in board order (0: nothing), for the stored board to
     // compare (Grid.floodStates): equal numbers are drawn alike. shown[number]: {box: how far its waves reach from the cell's centre, in
     // hex radii, or null; edge: one of them lies past the map's end}. observed(i, j): whether an online observation holds the cell as
     // it was (null: none does). A wave past the map's end is not on a fogged cell: its place is not in a cell's own picture,
-    // so its coming and going with the fog has to be seen here; any other goes with the cell's own fog.
+    // so its coming and going with the fog has to be seen here, and so has a stroke's, which goes with the fog of every cell it
+    // lies on (each has it in its number: no box is needed for it); any other goes with the cell's own fog.
     shown: [{box: null, edge: false}],
     numbers: new Map(),
     states(board, observed) {
         const look = floodLook(), rows = board.arr[0].length
         if (!look.states || look.board !== board || observed) {
-            const states = new Uint32Array(board.arr.length * rows), edges = []
+            const states = new Uint32Array(board.arr.length * rows), edges = [], on = new Map() // on: a cell's strokes
+            const strokes = look.strokes.filter(stroke => this.strokeShown(board, stroke))
+            for (const stroke of strokes)
+                for (const index of stroke.over) on.has(index) ? on.get(index).push(stroke) : on.set(index, [stroke])
             for (let i = 0, index = 0; i < board.arr.length; ++i)
                 for (let j = 0; j < rows; ++j, ++index) {
                     if (!look.cells[i][j] && !look.shores[i][j] || observed?.(i, j)) continue
-                    states[index] = this.number(board, look, i, j)
+                    states[index] = this.number(board, look, i, j, on.get(index))
                     if (this.shown[states[index]].edge) edges.push(index)
                 }
-            if (observed) return this.hideFogged(board, states, edges)
-            Object.assign(look, {states, edges, board})
+            const all = {states, edges, strokes, on, cut: new Map()}
+            if (observed) return this.hideFogged(board, look, all)
+            Object.assign(look, all, {board})
         }
-        return this.hideFogged(board, look.states, look.edges)
+        return this.hideFogged(board, look, look)
     },
-    hideFogged(board, states, edges) {
-        const rows = board.arr[0].length, hidden = !isFogOfWar ? [] : edges.filter(index => !board.fogOfWar[Math.floor(index / rows)][index % rows])
-        if (!hidden.length) return states
+    hideFogged(board, look, {states, edges, strokes, on, cut}) {
+        if (!isFogOfWar) return states
+        const rows = board.arr[0].length, fogged = index => !board.fogOfWar[Math.floor(index / rows)][index % rows]
+        const hidden = edges.filter(fogged), gone = new Set(strokes.filter(({over}) => over.some(fogged)))
+        if (!hidden.length && !gone.size) return states
         states = states.slice()
         for (const index of hidden) states[index] = 0
+        for (const index of new Set([...gone].flatMap(({over}) => over))) {
+            const left = on.get(index).filter(stroke => !gone.has(stroke)), key = [index, ...left.map(({i}) => i)].join()
+            if (!cut.has(key)) cut.set(key, this.number(board, look, Math.floor(index / rows), index % rows, left))
+            states[index] = cut.get(key)
+        }
         return states
     },
-    number(board, look, i, j) {
+    number(board, look, i, j, strokes = []) {
         const cell = look.cells[i][j], sides = []
         let key
         if (cell && !cell.waves) {
             if (!atmosphericLighting.seaShown(board, board.arr[i][j])) return 0
             key = cell.depth + ',' + cell.lighter
+            const rows = board.arr[0].length // (a stroke by its cell's place from this one)
+            for (const {i: at, stroke: {name, x, y}} of strokes) {
+                const q = Math.floor(at / rows)
+                key += ` ${name} ${q - i} ${at % rows - (q >> 1) - j + (i >> 1)} ${x} ${y}`
+            }
         }
         else {
             for (let k = 0; k < 6; ++k) if (this.coastShown(board, look, i, j, k)) sides.push(k)
@@ -374,7 +474,7 @@ const floodCoastArt = {
         return number
     },
     // The coast of board's cells (x, y) from show(x, y), for the sides where the sea itself is shown or the map ends ('edge-', the first
-    // flood's: TASK-2010): every quiet shoreline, then every wave.
+    // flood's: TASK-2010), and the sea's strokes on them: every quiet shoreline, every stroke, then every wave.
     draw(ctx, board, range, show) {
         const look = floodLook(), r = basis.r, t = ctx.getTransform(), px = r * Math.hypot(t.a, t.b), waves = []
         const put = (c, {canvas, x, y, width, height}) => ctx.drawImage(canvas, c.x + x * r, c.y + y * r, width * r, height * r)
@@ -391,6 +491,13 @@ const floodCoastArt = {
                 }
                 if (sides) put(c, this.picture(look, 'shore-' + sides, px, level => this.shore(sides, level)))
             }
+        for (const shown of look.strokes) {
+            const rows = board.arr[0].length, {i, over, stroke: {name, x, y, width, height}} = shown
+            const inRange = over.some(j => j >= range.i0 * rows && j < range.i1 * rows && j % rows >= range.j0 && j % rows < range.j1)
+            if (!inRange || !this.strokeShown(board, shown, show)) continue
+            const c = board.arr[Math.floor(i / rows)][i % rows].hexagon.calcPos()
+            put({x: c.x + x * r, y: c.y + y * r}, this.picture(look, name, px, level => this.stroke(name, width, height, level)))
+        }
         for (const [c, name, k] of waves) put(c, this.picture(look, name + '/' + k, px, level => this.wave(name, k, level)))
     }
 }
