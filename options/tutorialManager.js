@@ -14,6 +14,7 @@ class TutorialManager {
         if (!tutorial)
             throw new Error('Unknown tutorial ' + id)
         tutorialResultInterface.hide()
+        TutorialManager.pendingOutcome = null
         TutorialManager.switching = false
         // TASK-1679: tutorial 0 opens with the 'click to control' arrow (drawTutorialHints) until red's first unit
         // selection; a start (the menu, Retry) brings it back, an undo does not.
@@ -40,11 +41,15 @@ class TutorialManager {
         if (withTip)
             TutorialTips.showTip()
     }
-    // Called after every human move and every turn; true once the tutorial is over.
-    static checkResult() {
+    // TASK-1962: 'victory' / 'defeat' of a human move whose animations still play; its screen shows when they are over.
+    static pendingOutcome = null
+    // Called after every human move and every turn; true once the tutorial is over. wait (a human move, events/events.js):
+    // the screen waits for the move's animations (endScreenReady), the board locked and the tutorial marked passed at once.
+    // After an AI turn the turn's playback was waited for already (nextTurn.js tutorialResultAfterPlayback).
+    static checkResult(wait = false) {
         if (!gameSettings.tutorial)
             return false
-        if (tutorialResultInterface.visible)
+        if (tutorialResultInterface.visible || TutorialManager.pendingOutcome)
             return true
         let outcome = null
         if (TutorialManager.isPassed()) {
@@ -59,6 +64,23 @@ class TutorialManager {
         nextTurnPauseInterface.hideButDontUpdateTimer()
         gameEvent.nextTurn()
         gameEvent.waitingMode = true
+        TutorialManager.pendingOutcome = outcome
+        if (!wait || typeof endScreenReady === 'undefined' || endScreenReady())
+            TutorialManager.showResult()
+        return true
+    }
+    // Every frame (drawMain): the waiting result screen once it may show; dropped when its game was left.
+    static tick() {
+        if (!TutorialManager.pendingOutcome)
+            return
+        if (!gameSettings.tutorial || gameExit)
+            TutorialManager.pendingOutcome = null
+        else if (endScreenReady())
+            TutorialManager.showResult()
+    }
+    static showResult() {
+        const outcome = TutorialManager.pendingOutcome
+        TutorialManager.pendingOutcome = null
         tutorialResultInterface.show(outcome)
         if (outcome === 'victory')
             try {
@@ -67,7 +89,6 @@ class TutorialManager {
                 // (only work ahead: the next board builds whatever it does not find)
                 console.warn('tutorial prebuild', error)
             }
-        return true
     }
     // TASK-1616 (TUTORIAL PERF 3/7): THE NEXT TUTORIAL'S BOARD MADE AHEAD ON THE RESULT SCREEN. Next tutorial starts a new
     // board whose first frames made its surface cache's cell mask (the click freeze of artifacts/TASK-1614/causes.md,
@@ -174,6 +195,7 @@ class TutorialManager {
     // (drawTutorialHints), whose arrow would otherwise flash once the result screen hides.
     static switchTo(id) {
         TutorialManager.switching = true
+        TutorialManager.pendingOutcome = null
         tutorialResultInterface.hide()
         menu.stopGame()
         const entry = {control: null, since: performance.now()}

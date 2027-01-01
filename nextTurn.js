@@ -89,7 +89,7 @@ function resultAfterPlayback(over, show) {
     return turnPlaybackView.finishAfter(gameSettings.tutorial ? TUTORIAL_HUMAN_SLOT : whooseTurn, over, show)
 }
 function tutorialResultAfterPlayback() {
-    return resultAfterPlayback(() => !tutorialResultInterface.visible &&
+    return resultAfterPlayback(() => !tutorialResultInterface.visible && !TutorialManager.pendingOutcome &&
         (TutorialManager.isPassed() || TutorialManager.isFailed()), () => TutorialManager.checkResult())
 }
 function endCoopGame() {

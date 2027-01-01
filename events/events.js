@@ -544,7 +544,7 @@ class Events {
         if (instructionsAreNotLongerNeeded)
             this.selected = new Empty()
         if (gameSettings.tutorial)
-            TutorialManager.checkResult()
+            TutorialManager.checkResult(true)
     }
     click(pos, realPos) {
         // TASK-1495: a click during a playback of AI turns skips it (the computed board at once).
@@ -553,7 +553,9 @@ class Events {
         // TASK-1722: while the tutorial tip offer (TASK-1772: or the restart question) is up only its buttons answer; other clicks are swallowed (render/draw.js).
         if (typeof tutorialTipOfferClick === 'function' && tutorialTipOfferClick(pos))
             return
-        let clickToButton = (gameSettings.tutorial && tutorialResultInterface.click(pos)) ||
+        // TASK-1962: while a tutorial's result screen waits for the last move's animations every click is swallowed.
+        let clickToButton = (gameSettings.tutorial && !!TutorialManager.pendingOutcome) ||
+            (gameSettings.tutorial && tutorialResultInterface.click(pos)) ||
             (gameSettings.tutorial && tutorialPauseInterface.click(pos)) ||
             (typeof onlineResultInterface !== 'undefined' && onlineResultInterface.click(pos)) ||
             (typeof aiWinOfferInterface !== 'undefined' && aiWinOfferInterface.click(pos)) ||

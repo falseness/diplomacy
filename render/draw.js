@@ -8,6 +8,9 @@ function drawMain() {
     // TASK-1498: the next queued game:diff of other players once the last one played (options/onlineLogic.js).
     if (typeof gameDiffQueue !== 'undefined')
         gameDiffQueue.tick()
+    // TASK-1962: a tutorial's result screen that waits for the last move's animations (options/tutorialManager.js).
+    if (typeof TutorialManager !== 'undefined')
+        TutorialManager.tick()
     // Attack animations (render/attackFx.js): waiting effects start and finished ones end before the board is drawn, so
     // the units an effect draws are left out of this frame's unit passes (Grid.getStillUnit).
     if (typeof attackFx !== 'undefined')

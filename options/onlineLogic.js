@@ -828,11 +828,31 @@ const endScreenGate = {
     firstAsk: null,
     waited: false,
     stillSince: null,
+    // TASK-1962: when what the last ask found playing ends (ms), null when not known: asked once a frame, the 500 ms count
+    // from the end itself, not from the first frame after it.
+    endAt: null,
     // Another game (gameDiffQueue.discard, turnPlayback.reset): its end is asked anew.
     reset() {
         this.firstAsk = null
         this.waited = false
         this.stillSince = null
+        this.endAt = null
+    },
+    playingUntil(now) {
+        if (gameDiffQueue.pending.length || typeof turnPlaybackView !== 'undefined' && turnPlaybackView.isActive() ||
+                typeof attackFx !== 'undefined' && attackFx.replay)
+            return null
+        // (the queue may run the animations' clocks faster)
+        const speed = gameDiffQueue.wrapped.length ? gameDiffQueue.clock.speed : 1
+        const ends = []
+        for (const fx of [typeof attackFx !== 'undefined' && attackFx, typeof healFx !== 'undefined' && healFx])
+            for (const e of fx ? fx.effects : [])
+                ends.push(e.startTime === null ? NaN : e.startTime + e.duration - fx.now())
+        if (typeof moveTween !== 'undefined')
+            for (const tween of moveTween.tweens.values())
+                ends.push(tween.startTime + (tween.path.length - 1) * moveTween.msPerCell - moveTween.now())
+        const left = Math.max(...ends)
+        return Number.isFinite(left) ? now + left / speed : null
     },
     playing() {
         return gameDiffQueue.isActive() || gameDiffQueue.busy() ||
@@ -846,9 +866,10 @@ const endScreenGate = {
         if (this.playing()) {
             this.waited = true
             this.stillSince = null
+            this.endAt = this.playingUntil(now)
         }
         else if (this.stillSince === null)
-            this.stillSince = now
+            this.stillSince = Math.min(now, this.endAt ?? now)
         return now - this.firstAsk >= this.capMs ||
             this.stillSince !== null && (!this.waited || now - this.stillSince >= this.settleMs)
     }
