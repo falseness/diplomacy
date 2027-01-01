@@ -2105,9 +2105,10 @@ class HubLists {
     }
     setRows(rows) {
         this.rows = rows
-        const {myLobby, games, lobbies} = hubPanelRows(rows)
+        const {myLobby, live, games, lobbies} = hubPanelRows(rows)
         this.myLobby = this.bar.row = myLobby
-        this.games.setRows(games)
+        // The live game is the first card of my games.
+        this.games.setRows(live ? [{...live, kind: 'game'}, ...games] : games)
         this.lobbies.setRows(lobbies)
         this.onRowsChanged?.()
     }

@@ -57,6 +57,7 @@ function hubRowText(row) {
     const names = () => row.players.map(player => player.name).join(', ')
     switch (row.kind) {
     case 'game':
+    case 'live':
         return [...head(), 'round ' + row.round, names(), ...(row.yourTurn ? ['your turn'] : [])].join(' · ')
     case 'finished':
         return [...head(), row.result, `${row.rounds} rounds`, names(),
@@ -93,14 +94,25 @@ function hubLobbyRow(lobby, kind = 'lobby') {
         seats: {filled: lobby.members.length, capacity: lobby.capacity}, host: lobby.host.nickname}
 }
 
-// The heading of your games; ' · N urgent' follows it when N games are urgent.
+// The live game among the game rows, or null: one my seat still plays (the ack's playing: true) whose clock runs while
+// I am away (no away pause). With several, the one with the least clock time left (no clock counts as the most).
+function hubLiveRow(myGames, gameRows) {
+    const timeLeft = row => row.clock ? row.clock.remainingMs : Infinity
+    return gameRows.filter((row, i) => myGames[i].playing === true && myGames[i].settings?.asyncMoves !== true)
+        .reduce((least, row) => least && timeLeft(least) <= timeLeft(row) ? least : row, null)
+}
+
+// The heading of your games; ' · N urgent' follows it when N games under it are urgent.
 const HUB_GAMES_HEADER = 'your games'
 
 const withText = row => ({...row, text: hubRowText(row)})
 
-// The 'return to my lobby' row (when the ack has myLobbyId; after a reload my lobby is reachable only from it),
+// The 'return to my lobby' row (when the ack has myLobbyId; after a reload my lobby is reachable only from it), the
+// 'live' row (hubLiveRow: a game row's fields; that game is not repeated below),
 // your games (the urgent ones first, least time left first, then the others in the ack's newest-first order), the
-// finished games (game:myFinished, newest first), then the open lobbies. clockAt: when the ack arrived.
+// finished games (game:myFinished, newest first), then the open lobbies. While a live row exists the lobbies without
+// away pause have blocked: true, as the server refuses to let me join them (ALREADY_IN_LIVE_GAME); my own lobby is
+// not blocked, I can always return to it. clockAt: when the ack arrived.
 function buildHubRows(list, finishedGames = [], clockAt = hubNow()) {
     const myGames = list?.myGames || [], lobbies = list?.lobbies || [], finished = finishedGames || []
     const rows = []
@@ -111,7 +123,10 @@ function buildHubRows(list, finishedGames = [], clockAt = hubNow()) {
     }
     const header = text => rows.push({kind: 'header', id: null, text})
     const empty = text => rows.push({kind: 'empty', id: null, text})
-    const gameRows = myGames.map(game => hubGameRow(game, clockAt))
+    const allGameRows = myGames.map(game => hubGameRow(game, clockAt))
+    const live = hubLiveRow(myGames, allGameRows)
+    if (live) rows.push({...live, kind: 'live'})
+    const gameRows = allGameRows.filter(row => row !== live)
     const urgent = gameRows.filter(row => row.urgent).sort((a, b) => a.clock.remainingMs - b.clock.remainingMs)
     header(HUB_GAMES_HEADER + (urgent.length ? ` · ${urgent.length} urgent` : ''))
     if (!myGames.length) empty('no games')
@@ -121,7 +136,10 @@ function buildHubRows(list, finishedGames = [], clockAt = hubNow()) {
     for (const game of finished) rows.push(hubFinishedRow(game))
     header('lobbies')
     if (!lobbies.length) empty('no open lobbies')
-    for (const lobby of lobbies) rows.push(hubLobbyRow(lobby))
+    for (const lobby of lobbies) {
+        const blocked = live && lobby.settings?.asyncMoves !== true && lobby.lobbyId !== myLobbyId
+        rows.push(blocked ? {...hubLobbyRow(lobby), blocked: true} : hubLobbyRow(lobby))
+    }
     return rows.map(withText)
 }
 
@@ -168,15 +186,16 @@ class HubScrollModel {
     }
 }
 
-// The hub's places for the rows of buildHubRows: the 'return to my lobby' bar (the myLobby row or null), the left
-// panel (your games, then the 'finished' heading and the finished games) and the right panel (the open lobbies).
+// The hub's places for the rows of buildHubRows: the 'return to my lobby' bar (the myLobby row or null), the live
+// game (the live row or null), the left panel (your games, then the 'finished' heading and the finished games) and the right panel (the open lobbies).
 // The 'your games' and 'lobbies' headings become the panel headings.
 function hubPanelRows(rows) {
     const myLobby = rows.find(row => row.kind === 'myLobby') || null
+    const live = rows.find(row => row.kind === 'live') || null
     const heading = matches => rows.findIndex(row => row.kind === 'header' && matches(row.text))
     const games = heading(text => text.startsWith(HUB_GAMES_HEADER)), lobbies = heading(text => text === 'lobbies')
-    if (games < 0 || lobbies < games) return {myLobby, games: [], lobbies: []}
-    return {myLobby, games: rows.slice(games + 1, lobbies), lobbies: rows.slice(lobbies + 1)}
+    if (games < 0 || lobbies < games) return {myLobby, live, games: [], lobbies: []}
+    return {myLobby, live, games: rows.slice(games + 1, lobbies), lobbies: rows.slice(lobbies + 1)}
 }
 
 // A panel's vertical scroll over rows of their own heights in a view of viewHeight; offset is the scrolled

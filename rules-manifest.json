@@ -1,7 +1,7 @@
 {
   "format": 1,
   "algorithm": "sha256(path NUL bytes NUL ...)",
-  "rulesVersion": "e388215c8523389c6dc6279cec4784bf00ef21ed93f7d479cc738dc959f9555c",
+  "rulesVersion": "80363fbbcda9e78c9d09d5ce059c710da4be3fd7818d870f51748cbe39e710cf",
   "scripts": [
     {
       "path": "options/assert.js",
@@ -285,8 +285,8 @@
     },
     {
       "path": "options/onlineHubRows.js",
-      "sha256": "77f1d0bc0b36281ef255b10de759e025d77f28f96a4322fc3becfe1231c8080c",
-      "bytes": 13785
+      "sha256": "e4cd9880f837471edcb25cfe77b688d8ca6efa3b2bfea68a01488f40018e1163",
+      "bytes": 15100
     },
     {
       "path": "menu/slotManager.js",
@@ -300,8 +300,8 @@
     },
     {
       "path": "menu/menu.js",
-      "sha256": "3c32857cd7b24364540e3c4191433635194680c12779facf5459e77c9239b048",
-      "bytes": 203651
+      "sha256": "35619aedbde216a7576add243d8a9cb09b5b4e668930f99eac9467873e4d93cf",
+      "bytes": 203758
     },
     {
       "path": "sprites/hexagon.js",
