@@ -1916,23 +1916,57 @@ class HubReturnBar {
 }
 
 // The live game's bar over the panels (concept A): the LIVE dot, the game's summary, its clock counting down, Forfeit and
-// Open. A click opens the game, except on Forfeit, which calls onForfeit(row) when it is set.
+// Open. A click opens the game, except on Forfeit, which asks 'Forfeit?' with yes and no; yes calls onForfeit(row).
+// forfeitState: 'idle' | 'confirm' | 'sending' | 'error' (the hub's notice says why; Forfeit asks again).
 class HubLiveBar extends HubReturnBar {
     constructor(onOpen) {
         super(onOpen)
         this.onForfeit = null
+        this.forfeitState = 'idle'
         this.forfeitButton = new HubButton('Forfeit', () => {})
+        this.yesButton = new HubButton('yes', () => {})
+        this.noButton = new HubButton('no', () => {})
+    }
+    // The live game's new row (null: none); the question stays while it is the same game.
+    setRow(row) {
+        if (row?.id !== this.row?.id) this.forfeitState = 'idle'
+        this.row = row
     }
     place(x, y, width, height) {
         super.place(x, y, width, height)
         const u = hubUnit(), buttonHeight = 2.7 * u, top = y + (height - buttonHeight) / 2, openLeft = x + width - 8.3 * u
         this.openButton.place(openLeft, top, 7 * u, buttonHeight, 1.55 * u)
-        this.forfeitButton.place(openLeft - 8.6 * u, top, 7.6 * u, buttonHeight, 1.5 * u)
+        // 'no' takes Forfeit's place, so that a double click on Forfeit never confirms.
+        for (const button of [this.forfeitButton, this.noButton])
+            button.place(openLeft - 8.6 * u, top, 7.6 * u, buttonHeight, 1.5 * u)
+        this.yesButton.place(openLeft - 14.6 * u, top, 5 * u, buttonHeight, 1.5 * u)
     }
     click(pos) {
-        if (!this.row || !this.forfeitButton.rect.isInside(pos)) return super.click(pos)
-        this.onForfeit?.(this.row)
+        if (!this.row || !this.rect.isInside(pos)) return false
+        if (this.forfeitState === 'sending') return true
+        if (this.forfeitState !== 'confirm') {
+            if (!this.forfeitButton.rect.isInside(pos)) return super.click(pos)
+            this.forfeitState = 'confirm'
+        } else if (this.noButton.rect.isInside(pos)) this.forfeitState = 'idle'
+        else if (this.yesButton.rect.isInside(pos)) this.onForfeit?.(this.row)
+        // A near miss of yes or no does not open the game: only Open does.
+        else if (this.openButton.rect.isInside(pos)) return super.click(pos)
         return true
+    }
+    // Forfeit, or 'Forfeit?' with yes and no, or 'forfeiting…'; returns its left edge.
+    drawForfeit(ctx) {
+        const u = hubUnit(), style = HUB_CARD.live, font = hubFont(1.5 * u, 800, true), {right, centerY} = this.forfeitButton.rect
+        if (this.forfeitState === 'sending')
+            return right - hubText(ctx, 'forfeiting…', right, centerY, font, style.text, 'right')
+        const confirm = this.forfeitState === 'confirm'
+        for (const {rect, text} of confirm ? [this.yesButton, this.noButton] : [this.forfeitButton]) {
+            hubFillRounded(ctx, rect, 0.4 * u, style.button)
+            hubStrokeRounded(ctx, rect, 0.4 * u, style.buttonRim, 0.12 * u)
+            hubText(ctx, text.text, rect.centerX, rect.centerY, font, style.text, 'center')
+        }
+        if (!confirm) return this.forfeitButton.rect.x
+        const end = this.yesButton.rect.x - u
+        return end - hubText(ctx, 'Forfeit?', end, centerY, font, style.time, 'right')
     }
     draw(ctx) {
         if (!this.row) return
@@ -1952,13 +1986,9 @@ class HubLiveBar extends HubReturnBar {
         const badgeX = x + 6.8 * u + liveWidth, left = badgeX + 2.9 * u
         hubDrawBadge(ctx, row.mode, badgeX, centerY, 3.7 * u)
         hubDrawGoldButton(ctx, this.openButton.rect, 'Open')
-        const forfeit = this.forfeitButton.rect
-        hubFillRounded(ctx, forfeit, 0.4 * u, style.button)
-        hubStrokeRounded(ctx, forfeit, 0.4 * u, style.buttonRim, 0.12 * u)
-        hubText(ctx, 'Forfeit', forfeit.centerX, forfeit.centerY, hubFont(1.5 * u, 800, true), style.text, 'center')
         // The time left, recomputed every frame from the row's clock, over the turn and the round; without a clock these
         // are on the middle line.
-        const end = forfeit.x - 2 * u, turn = (row.yourTurn ? 'your turn · ' : '') + 'round ' + row.round
+        const end = this.drawForfeit(ctx) - 2 * u, turn = (row.yourTurn ? 'your turn · ' : '') + 'round ' + row.round
         let blockWidth = hubText(ctx, turn, end, centerY + (row.clock ? 1.6 * u : 0), hubFont(1.5 * u), style.text, 'right')
         if (row.clock) {
             const timeY = centerY - 0.55 * u
@@ -2191,7 +2221,8 @@ class HubLists {
         this.rows = rows
         const {myLobby, live, games, lobbies} = hubPanelRows(rows)
         this.myLobby = this.bar.row = myLobby
-        this.live = this.liveBar.row = live
+        this.live = live
+        this.liveBar.setRow(live)
         this.games.setRows(games)
         this.lobbies.setRows(lobbies)
         this.onRowsChanged?.()
@@ -2396,6 +2427,7 @@ class OnlineHubTree {
             else if (row.kind === 'game' || row.kind === 'live') this.openGame(row.id, control)
             else if (row.kind === 'finished') this.openReplay(row.id, control)
         }
+        this.list.liveBar.onForfeit = row => this.forfeitLive(row)
         this.list.onRowsChanged = () => this.layout()
         this.joining = false
         this.replaying = false
@@ -2533,6 +2565,23 @@ class OnlineHubTree {
             }
             this.menu.lobbyRoom.open(ack.lobby)
         }, () => this.joining && this.menu.selectedTree === this, control)
+    }
+    // game:forfeit of the live game (its bar's 'yes'): on ok the notice is the in-game forfeit's message and the
+    // re-fetched list drops the bar; an error is the notice, and the bar offers Forfeit again.
+    async forfeitLive(row) {
+        const bar = this.list.liveBar, settle = state => { if (bar.row?.id === row.id) bar.forfeitState = state }
+        settle('sending')
+        this.setNotice('')
+        const ack = await onlineSession.forfeit(row.id)
+        if (!ack.ok) {
+            settle('error')
+            this.setNotice('Forfeit failed: ' + onlineErrorCode(ack.error), row.id)
+            return
+        }
+        this.setNotice(FORFEIT_MESSAGE, row.id)
+        // Left meanwhile: entering the hub fetches the list.
+        if (this.menu.selectedTree === this) await this.feed?.refresh()
+        settle('idle')
     }
     // game:open; the first board enters the game (options/onlineLogic.js).
     // TASK-1726: as every game entry (enterGame), 'Loading…' over the card from the first frame after the click till the
