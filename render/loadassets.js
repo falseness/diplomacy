@@ -93,6 +93,7 @@ let images = spriteImages.slice()
 let failedImages = new Set()
 for (let i = 0; i < images.length; ++i) {
     assets[images[i]].onload = function() {
+        imageLoaded(assets[images[i]])
         failedImages.delete(images[i])
         spriteLoadDone(images[i])
         // TASK-1669: until the game sprites are first settled, the cache is painted in idle pieces (queueSpriteCache).
@@ -103,6 +104,8 @@ for (let i = 0; i < images.length; ++i) {
         spriteCached(images[i], cacheImage(images[i]))
     }
     assets[images[i]].onerror = function() {
+        if (retryImage(assets[images[i]]))
+            return
         // A missing optional variant must not become a blank sprite.
         if (assets[images[i]].src.includes('/atmosphere/nature/') ||
                 assets[images[i]].src.includes('/atmosphere/buildings/')) {
@@ -115,6 +118,18 @@ for (let i = 0; i < images.length; ++i) {
         ++imagesCountLoaded
         cachedImages[images[i]] = cacheImage(images[i])
         settleGameSprites()
+    }
+}
+
+// TASK-1885: the other images (logo, buttons, icons) are requested again too; one that fails for good is not drawn.
+for (const name in assets) {
+    const image = assets[name]
+    if (name === 'size' || images.includes(name))
+        continue
+    image.onload = () => imageLoaded(image)
+    image.onerror = () => {
+        if (!retryImage(image))
+            console.error('failed to load asset ' + name + ': ' + image.src)
     }
 }
 
@@ -854,7 +869,7 @@ function setSpriteSources(names) {
 // (it was drawn without its emblem, then rasterized again once the town loaded).
 const MENU_CRITICAL_IMAGES = ['logo', 'checkMark', 'leftButton', 'rightButton', 'normchel', 'noob', 'town']
 function menuImagesSettled() {
-    return MENU_CRITICAL_IMAGES.every(name => assets[name].complete || failedImages.has(name))
+    return MENU_CRITICAL_IMAGES.every(name => !imagePending(assets[name]) || failedImages.has(name))
 }
 // True once every game sprite has loaded or failed and cacheAllImages ran; gameSpritesReady resolves then.
 let gameSpritesLoaded = false

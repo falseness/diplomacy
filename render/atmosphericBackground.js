@@ -70,7 +70,7 @@ const atmosphericBackground = {
                 finish(true)
             }, () => finish(true))
         }
-        image.onerror = () => finish(false)
+        image.onerror = () => retryImage(image) || finish(false)
         image.src = this.SRC
     },
     // Sky decoration baked into the sky raster over the image: soft diagonal light

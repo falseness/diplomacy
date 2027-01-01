@@ -78,7 +78,7 @@ function drawGoldFormula(ctx, formula, x, y, f, maxWidth) {
         if (item.icon) {
             const icon = assets[item.icon], size = f * 1.05
             if (icon && icon.complete && icon.naturalWidth > 0) ctx.drawImage(icon, x, y - size / 2, size, size)
-            else if (icon && !icon.complete) pending.push(icon)
+            else if (icon && imagePending(icon)) pending.push(icon)
             x += f * 1.17
             continue
         }
@@ -612,7 +612,7 @@ class EntityInterface {
             if (row.icon) {
                 if (row.icon.complete && row.icon.naturalWidth > 0)
                     ctx.drawImage(row.icon, iconX, y - size * 0.55, size * 1.1, size * 1.1)
-                else if (!row.icon.complete) (this.iconsPending ??= []).push(row.icon)
+                else if (imagePending(row.icon)) (this.iconsPending ??= []).push(row.icon)
             }
             if (row.key === null) {
                 ctx.font = keyFont(size)
@@ -685,7 +685,7 @@ class EntityInterface {
         if (this.entity.name.text === 'town') this.refreshTown()
         if (!this.visible) return
         // Stat icons still loading when the cache was drawn (the menu does not wait for them): draw it again once.
-        if (this.iconsPending && this.iconsPending.every(icon => icon.complete)) this.renderCacheDirty = true
+        if (this.iconsPending && this.iconsPending.every(icon => !imagePending(icon))) this.renderCacheDirty = true
         if ((this.renderCacheDirty || !this.renderCache) && !this.createRenderCache()) {
             this.drawContents(ctx)
             return

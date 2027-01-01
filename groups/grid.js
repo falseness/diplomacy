@@ -14252,12 +14252,14 @@ function applyCanvasState(ctx, state) {
 }
 // Makes the recorded calls (CanvasCallRecorder) on ctx in order, from the index from to the index to, each in the
 // visualsPerf layer it was recorded in (labels); overlays false leaves out the drawing calls before overlayEnd.
+// TASK-1885: a drawImage of an image broken since it was recorded (its reload failed) is left out: it would throw.
 function replayCanvasCalls(ctx, calls, labels, overlayEnd, overlays, from, to) {
     const run = (from, to) => {
         for (let k = from; k < to; ++k) {
             const c = calls[k]
             if (c.set !== undefined) ctx[c.set] = c.value
-            else if (overlays || !c.draw || k >= overlayEnd) ctx[c.name](...c.args)
+            else if ((overlays || !c.draw || k >= overlayEnd) && !(c.name === 'drawImage' && imageBroken(c.args[0])))
+                ctx[c.name](...c.args)
         }
     }
     if (!labels) {

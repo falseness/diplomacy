@@ -1624,7 +1624,7 @@ const atmosphericLighting = {
             for (const level of C.levels) {
                 const image = new Image(), key = name + '@' + level + 'x'
                 image.onload = () => done(image.naturalWidth > 0 && (images[key] = image))
-                image.onerror = () => done(false)
+                image.onerror = () => retryImage(image) || done(false)
                 image.src = C.dir + key + '.webp'
             }
     },

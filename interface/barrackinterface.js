@@ -8,7 +8,7 @@ function drawTrainPanelIcon(ctx, name, x, y, size, pending) {
     const icon = assets[name]
     if (icon && icon.complete && icon.naturalWidth > 0)
         ctx.drawImage(icon, x - size / 2, y - size / 2, size, size)
-    else if (icon && !icon.complete)
+    else if (icon && imagePending(icon))
         pending.push(icon)
 }
 // A washed button with a gold edge and its text in ink (italic bold, shrunk to fit the rect).
@@ -423,7 +423,7 @@ class BarrackInterface {
         if (!this.visible)
             return
         // Stat icons still loading when the cache was drawn (the menu does not wait for them): draw it again once.
-        if (this.iconsPending?.length && this.iconsPending.every(icon => icon.complete)) this.renderCacheDirty = true
+        if (this.iconsPending?.length && this.iconsPending.every(icon => !imagePending(icon))) this.renderCacheDirty = true
         if ((this.renderCacheDirty || !this.renderCache) && !this.createRenderCache()) {
             this.drawContents(ctx)
             return

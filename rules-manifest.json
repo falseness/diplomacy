@@ -1,7 +1,7 @@
 {
   "format": 1,
   "algorithm": "sha256(path NUL bytes NUL ...)",
-  "rulesVersion": "1cb113fca6b13fb24948ef2ed83d526f551eda16b5893aa1d5e72faeeb026272",
+  "rulesVersion": "80728313b7f28118d195d6efebd78d2deac724e8cde7b583fe8997c676ce6927",
   "scripts": [
     {
       "path": "options/assert.js",
@@ -120,8 +120,8 @@
     },
     {
       "path": "render/loadassets.js",
-      "sha256": "331e001c0ed336ed33d7eb227544c54e965f9daf0d0256201b07bb129c44b266",
-      "bytes": 56548
+      "sha256": "3dcb3bfa00b8b77481136f96cf3b08e6d9a5104e100556d8d17c3e7242522929",
+      "bytes": 57089
     },
     {
       "path": "render/staticons.js",
@@ -130,8 +130,8 @@
     },
     {
       "path": "render/image.js",
-      "sha256": "b599a45e3d7cf0a3d950aa1dfd1e230fa91c76a1c07726fa16b9c4368edf5209",
-      "bytes": 598
+      "sha256": "30798752858b1b707c67d96fd6c3a5d0e1a03310c271593154f1c16104ee7743",
+      "bytes": 2356
     },
     {
       "path": "render/rgbtohex.js",
@@ -155,13 +155,13 @@
     },
     {
       "path": "interface/entityinterface.js",
-      "sha256": "69514c7790e870b7db4c82498bf6c539b8ddea59f0e6db4d770bad9c73508db4",
-      "bytes": 35015
+      "sha256": "1bf7adca7937055180657572c222836a4e076db5c8efb382cbc9099583ba7ba1",
+      "bytes": 35029
     },
     {
       "path": "interface/barrackinterface.js",
-      "sha256": "a2db832dfeec310b7addf65b9b2631219519502b2c1701dca45cb50b9920d282",
-      "bytes": 21312
+      "sha256": "a0121d40ba1e9ea2c2751aa072597d85198c3b8971bcab957706e5fbbc388504",
+      "bytes": 21322
     },
     {
       "path": "interface/towninterface.js",
@@ -300,8 +300,8 @@
     },
     {
       "path": "menu/menu.js",
-      "sha256": "382856dcfc9530e4f801a6e69509c32818ec80e384565ea331decb1f483ce5f4",
-      "bytes": 211814
+      "sha256": "121c31e2a1ca616283e2bdd243ae702818f9b4f20ef90b41ef6bde1e81780b51",
+      "bytes": 211847
     },
     {
       "path": "sprites/hexagon.js",
@@ -310,8 +310,8 @@
     },
     {
       "path": "groups/grid.js",
-      "sha256": "a22a42fc899d1fdd3c1828c989dcdc27f7c161e7ebbefaac6115e4c22b5474bf",
-      "bytes": 980616
+      "sha256": "735cd0128d2c00a03cb50f4fdc6a72ce323041aa16226da03df3599730be42e8",
+      "bytes": 980805
     },
     {
       "path": "sprites/entities/hpBar.js",

@@ -3186,7 +3186,8 @@ function drawMenuAsset(ctx, name, x, y, width, height, {rgb = null, slot = 'menu
     }
     if (menuPortraitPlan)
         return image
-    ctx.drawImage(image, x, y, width, height)
+    if (!imageBroken(image))
+        ctx.drawImage(image, x, y, width, height)
     return image
 }
 // TASK-1669: set while menuPortraitsOf paints the emblems to learn their portraits: drawMenuAsset records the portraits it
