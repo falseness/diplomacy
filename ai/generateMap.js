@@ -198,8 +198,8 @@ function buildCoopCircleCandidate(playerCount, size, seed, attempt) {
     }
 }
 
-// Version-5 generated metadata: fourteen portals per initial human on distinct
-// in-bounds cells: three mage, two melee/ranged/cavalry and one each siege/heavy/chaos/brute/ember,
+// Version-5 generated metadata: twelve portals per initial human on distinct
+// in-bounds cells: two melee/ranged/mage and one each siege/heavy/cavalry/chaos/brute/ember,
 // plus two heavy portals per map (COOP_EXTRA_HEAVY_PORTALS).
 // Generated maps are also held to the Circle regions: a hexagonal shape with
 // the documented center/offset, core categories (COOP_CIRCLE_CORE_CATEGORIES) at

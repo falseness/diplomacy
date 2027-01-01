@@ -11,7 +11,7 @@ const circleGeometry = typeof coopHexLayer === 'function'
     ? {coopHexLayer, coopHexCenter, coopHexMapShape, coopHexLattice}
     : require('./coop-hex-geometry.js')
 
-// Portal categories that live inside the common ring, ten per human plus the per-map extra heavy portals:
+// Portal categories that live inside the common ring, eight per human plus the per-map extra heavy portals:
 // the core (chaos, siege, heavy, mage; packed in the very centre) and the middle ring (cavalry, brute, ember) around it.
 const COOP_CIRCLE_CORE_CATEGORIES = ['chaos', 'siege', 'heavy', 'mage']
 const COOP_CIRCLE_MIDDLE_CATEGORIES = ['cavalry', 'brute', 'ember']
@@ -61,7 +61,7 @@ const circleEliteCache = new Map()
 const CIRCLE_MIDDLE_LATTICE_PER_PORTAL = 1.25
 const CIRCLE_MIDDLE_CELLS_PER_PORTAL = 4
 
-// Elite portals of one map: 10 per human plus the extra heavy portals.
+// Elite portals of one map: 8 per human plus the extra heavy portals.
 function circleElitePortals(humans, size) {
     const targets = circleScaling(humans, size).counts.portalCategories
     return COOP_CIRCLE_ELITE_CATEGORIES.reduce((sum, c) => sum + targets[c], 0)
