@@ -10,6 +10,28 @@ let onlineParallelPending = null
 // [target, event, handler] of the open game; a lobby game's socket is the
 // signed-in session socket, which outlives the game and only loses these.
 let onlineListeners = []
+// TASK-1970: a board has no mirrorX (display only), so the units of a loaded one face right. Those that faced left on the
+// board of the same game shown before, and are still on their cell (same owner, type and id), face left again.
+const onlineFacing = {
+    // Grid -> the gameID whose board it is: the board on screen may be another game's or a local one's.
+    games: new WeakMap(),
+    // Before the load: the left-facing units of the shown board ([] when it is not this game's).
+    take(gameID) {
+        if (this.games.get(grid) !== gameID) return []
+        return turnPlayback.leftFacingCells().map(coord => {
+            const {name, playerColor, id} = grid.getUnit(coord)
+            return {coord, name, playerColor, id}
+        })
+    },
+    // After it.
+    putBack(gameID, units) {
+        this.games.set(grid, gameID)
+        if (units.length) turnPlayback.faceLeft(units.filter(({coord, name, playerColor, id}) => {
+            const unit = grid.arr[coord.x]?.[coord.y]?.unit
+            return unit?.notEmpty() && unit.name === name && unit.playerColor === playerColor && unit.id === id
+        }).map(({coord}) => coord))
+    }
+}
 
 function onlineLobbyText() {
     if (!gameSettings.isOnline || !onlineLobby) return ''
@@ -1587,7 +1609,9 @@ function SetupServerCommunicationLogic(gameID) {
             gameEvent.removeSelection()
             gameEvent.hideAll()
         }
+        const facingLeft = grid ? onlineFacing.take(gameID) : []
         loadFromJson(JSON.stringify(board))
+        if (grid) onlineFacing.putBack(gameID, facingLeft)
         reconcileClockBoard(board)
         onlineObservation.acceptBoard(board)
         onlineAlliedGoldDelivery.snapshot(board)
@@ -1631,7 +1655,9 @@ function SetupServerCommunicationLogic(gameID) {
             gameEvent.removeSelection()
             gameEvent.hideAll()
         }
+        const facingLeft = grid ? onlineFacing.take(gameID) : []
         loadFromJson(JSON.stringify(restored))
+        if (grid) onlineFacing.putBack(gameID, facingLeft)
         onlineAlliedGoldDelivery.snapshot(board)
         if (turnEnded) {
             // onlineNextTurn saved the remaining time into timers; the reloaded timer resumes from it.
