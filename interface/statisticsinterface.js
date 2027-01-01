@@ -650,10 +650,12 @@ class StatisticsInterface {
 // The game-over screen of a finished online game (options/onlineLogic.js onlineGameFinished): the result over the dimmed
 // board, 'Watch replay' (game:replay of this game in the replay viewer, menu/replay.js; leaving it returns to the online
 // hub) and 'Back to menu'. Shown once the last board the server sent is terminal (onlineGameOver): a winner's own
-// finishing turn first reaches the server.
+// finishing turn first reaches the server; and once the last moves have played (TASK-1963: endScreenReady).
 class OnlineResultInterface {
     constructor() {
         this.visible = false
+        // The game is over, its result waits for the last moves' animations (render/draw.js: no result banner either).
+        this.waiting = false
         this.gameID = null
         this.loading = false
         this.layout()
@@ -699,13 +701,22 @@ class OnlineResultInterface {
     }
     // Called every frame of an online game: shows the screen once the server's board of the open game is terminal.
     update() {
+        this.waiting = false
         const gameID = typeof onlineSession === 'undefined' ? null : onlineSession.openGameID
         if (!gameSettings.isOnline || gameSettings.tutorial || gameID === null || !onlineSocket || replayViewer) {
             if (this.visible) this.hide()
             return
         }
         if (this.visible && this.gameID === gameID) return
+        if (gameDiffQueue.finalBoard) {
+            // (asked here too, after the frame's effects have ended; the board is loaded by gameDiffQueue.tick)
+            gameDiffQueue.finalBoardReady()
+            this.waiting = true
+            return
+        }
         if (!grid || typeof onlineGameOver !== 'function' || !onlineGameOver()) return
+        this.waiting = !endScreenReady()
+        if (this.waiting) return
         this.show(gameID)
     }
     show(gameID) {

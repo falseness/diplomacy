@@ -451,6 +451,7 @@ const gameDiffHandler = {
         // another game (or none) drops them.
         if (gameID !== null && gameID === this.gameID) gameDiffQueue.flush('reset')
         else gameDiffQueue.discard()
+        gameDiffQueue.dropFinalBoard()
         this.gameID = gameID
         this.lastSeq = lastSeq
         this.buffered.clear()
@@ -620,6 +621,9 @@ const gameDiffQueue = {
     step: null,
     clock: {real0: 0, scaled0: 0, speed: 1},
     wrapped: [],
+    // TASK-1963: the finished game's board, held while the last moves play (holdFinalBoard): {load, due}, null when none.
+    finalBoard: null,
+    finalBoardMs: 4000,
     // Evidence and tests: the last steps and flushes (bounded); called after each step / flush.
     log: [],
     onStep: null,
@@ -711,7 +715,7 @@ const gameDiffQueue = {
         for (let i = 0; i < this.pending.length; ++i) {
             const {message, arrival} = this.pending[i]
             sum += this.animates(message) ? this.estimateMs.animated : this.estimateMs.still
-            const available = arrival + this.targetMs - now - (i + 1) * 20
+            const available = Math.min(arrival + this.targetMs, this.finalBoard ? this.finalBoard.due : Infinity) - now - (i + 1) * 20
             need = Math.max(need, sum / Math.max(available, 250))
         }
         const speed = Math.min(64, Math.max(1, need))
@@ -738,8 +742,44 @@ const gameDiffQueue = {
         }
         return false
     },
+    // TASK-1963: a terminal board that arrives while the last moves are queued or play: loading it would apply the queue
+    // at once and drop the running effects, so load() runs once endScreenReady says the result may show (at most 5 s from
+    // now; the queue is paced to fit). A later terminal board takes the held one's place, its wait goes on.
+    holdFinalBoard(load) {
+        this.finalBoard = {load, due: this.finalBoard ? this.finalBoard.due : this.now() + this.finalBoardMs}
+        endScreenReady()
+    },
+    // Asked every frame while a board is held. The last step is over in the frame its effects end, not in the next tick.
+    finalBoardReady() {
+        if (this.step && !this.pending.length && this.stepOver())
+            this.endStep()
+        return endScreenReady()
+    },
+    // The applied step has played (its effects and its dwell).
+    stepOver() {
+        return this.scaledNow() - this.step.scaled >= this.step.dwell && !this.busy()
+    },
+    endStep(now = this.now()) {
+        this.step.entry.ms = Math.round(now - this.step.real)
+        this.step = null
+    },
+    releaseFinalBoard() {
+        const held = this.finalBoard
+        this.finalBoard = null
+        if (held)
+            held.load()
+    },
+    // The game was left or its board is asked anew (a reconnect, a reopened turn).
+    dropFinalBoard() {
+        if (!this.finalBoard)
+            return
+        this.finalBoard = null
+        endScreenGate.reset()
+    },
     // Every frame (drawMain): the next queued diff once the last one has played.
     tick() {
+        if (this.finalBoard && this.finalBoardReady())
+            this.releaseFinalBoard()
         if (!this.isActive()) {
             if (this.wrapped.length)
                 this.unwrap()
@@ -753,12 +793,11 @@ const gameDiffQueue = {
         const step = this.step
         if (step) {
             const timeout = now - step.real > this.stepTimeoutMs
-            if (!timeout && (this.scaledNow() - step.scaled < step.dwell || this.busy()))
+            if (!timeout && !this.stepOver())
                 return
-            step.entry.ms = Math.round(now - step.real)
             if (timeout)
                 step.entry.timeout = true
-            this.step = null
+            this.endStep(now)
         }
         if (!this.pending.length) {
             this.setSpeed(1)
@@ -810,6 +849,7 @@ const gameDiffQueue = {
     discard() {
         this.pending = []
         this.step = null
+        this.finalBoard = null
         this.setSpeed(1)
         this.unwrap()
         endScreenGate.reset()
@@ -1127,6 +1167,7 @@ function showOutdatedClientPanel() {
 function closeOnlineGameSocket() {
     onlineGameClose?.()
     onlineGameClose = null
+    gameDiffQueue.dropFinalBoard()
     onlineSocket = null
     onlineGameFreeze = null
     onlineForfeit = null
@@ -1620,7 +1661,8 @@ function SetupServerCommunicationLogic(gameID) {
     // by the last turn). On lobby:listChanged (a new round or a result) a waiting seat asks game:myFinished; once this
     // game is listed there, game:open again, whose board shows the end.
     on(socket, 'lobby:listChanged', async () => {
-        if (failed || kicked || !acceptedBoard || onlineBoardFinished(acceptedBoard) || !gameEvent.waitingMode) return
+        if (failed || kicked || !acceptedBoard || onlineBoardFinished(acceptedBoard) || !gameEvent.waitingMode ||
+            gameDiffQueue.finalBoard) return
         const ack = await onlineSession.myFinishedGames()
         if (socket !== onlineSocket || failed || onlineBoardFinished(acceptedBoard) || !ack.ok ||
             !ack.games.some(game => game.gameID === gameID)) return
@@ -1631,7 +1673,20 @@ function SetupServerCommunicationLogic(gameID) {
         onlineLobby = status
     })
 
-    on(socket, 'gameStarted', game => {
+    // TASK-1963: a board of this seat's turn or wait; the finished game's board waits for the last moves still playing.
+    const onBoard = (event, handler) => on(socket, event, body => {
+        if (!failed && (gameDiffQueue.finalBoard || gameDiffQueue.accepts() && endScreenGate.playing())) {
+            body = typeof body === 'string' ? JSON.parse(body) : body
+            if (onlineBoardFinished(body)) {
+                gameDiffQueue.holdFinalBoard(() => handler(body))
+                return
+            }
+            gameDiffQueue.releaseFinalBoard()
+        }
+        handler(body)
+    })
+
+    onBoard('gameStarted', game => {
         console.log('gameStarted')
 
         const delivery = receiveBoard(game, true)
@@ -1642,7 +1697,7 @@ function SetupServerCommunicationLogic(gameID) {
         focusCameraOnJoin()
 
     });
-    on(socket, 'playYourTurn', game => {
+    onBoard('playYourTurn', game => {
 
         console.log(`playYourTurn`)
         const delivery = receiveBoard(game, true)
@@ -1654,7 +1709,7 @@ function SetupServerCommunicationLogic(gameID) {
         focusCameraOnJoin()
 
     });
-    on(socket, 'waitYouTurn', game => {
+    onBoard('waitYouTurn', game => {
         console.log(`waitYouTurn`)
 
         const board = typeof game === 'string' ? JSON.parse(game) : game

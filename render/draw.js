@@ -2129,7 +2129,7 @@ function drawInterfaceTo(interfaceCtx) {
     const onlineResult = typeof onlineResultInterface !== 'undefined' ? onlineResultInterface : null
     onlineResult?.update()
     const outcome = gameSettings.coop && gameSettings.coop.result || hiddenGameEndText()
-    if (outcome && !onlineResult?.visible) {
+    if (outcome && !onlineResult?.visible && !onlineResult?.waiting) {
         const labels = {victory: 'Victory — humans win', defeat: 'Defeat — demons win', draw: 'Draw — all sides eliminated'}
         interfaceCtx.save()
         interfaceCtx.font = Math.min(28 * window.devicePixelRatio, WIDTH / 24) + 'px Arial'
