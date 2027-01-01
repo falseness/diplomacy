@@ -12,46 +12,44 @@ function preTurnOrder() {
     }])
     return seats.length ? [{seats}] : []
 }
+// A '#rrggbb' colour with the CSS filter brightness(brightness) saturate(saturation) applied (ctx.filter is missing in
+// Safari).
+function mutedColor(hex, brightness, saturation) {
+    const value = parseInt(hex.slice(1), 16)
+    const rgb = [16, 8, 0].map(shift => ((value >> shift) & 255) * brightness)
+    const grey = 0.213 * rgb[0] + 0.715 * rgb[1] + 0.072 * rgb[2]
+    return `rgb(${rgb.map(c => Math.round(Math.max(0, Math.min(255, grey + (c - grey) * saturation)))).join(', ')})`
+}
+// The screen between two turns (TASK-1948, concept E6): a muted parchment sheet with a ribbon in the seat's colour, a
+// stats row (round, gold formula, time), room for the round's turn order and a gold 'Start turn' button, its only bright
+// element. A click anywhere (or Enter) starts the turn.
 class NextTurnPauseInterface {
+    static INK = '#5a3e16'
+    static BUTTON_INK = '#3a1f04'
     #visible = false
     constructor() {
         this.goldFormula = null
+        this.seat = {index: 0, color: '#000000'}
+        this.roundText = ''
+        this.timeInfo = {textString: ''}
         this.layout()
     }
-    // TASK-1486: every box from the current WIDTH/HEIGHT (the constructor, and again after a screen resize through
-    // index.html layoutGameInterfaces); the shown colour and texts are kept.
+    // Every box from the current WIDTH/HEIGHT, the number of turn order groups and the mode, on every draw: a resize or
+    // a new order keeps it right. The sheet grows by a row per group; on a screen too low for all rows they shrink.
     layout() {
-        const old = this.playerText ? {color: this.background.color, player: this.playerText.text,
-            time: this.timeInfo.textString, round: this.roundText.text} : null
-        this.background = new Rect(0, 0, WIDTH, HEIGHT, undefined, 0, undefined, 
-            undefined, 0.4)
-
-        const imgClockSize = 0.05 * WIDTH
-        const intervalY = 0.15 * HEIGHT
-        const firstY = 0.4 * HEIGHT
-
-        this.playerText = new Text(WIDTH / 2, 0.15 * HEIGHT, 
-            0.1 * WIDTH, 'Player 0')
-
-        // TASK-1367: the gold row is the statGold coin and the panels' formula 'G + I = T' (TASK-1354), centred at
-        // the old row's place and font size, on a parchment plaque so its dark ink/green/red/gold read on any overlay.
-        this.goldSize = 0.075 * WIDTH
-        this.goldY = firstY
-        // The plaque stops short of the clock row (on wide short screens, e.g. 844x390, the rows are close).
-        this.goldPlaqueHeight = Math.min(1.5 * this.goldSize, 2 * (intervalY - imgClockSize / 2) - 0.01 * HEIGHT)
-
-        this.timeInfo = new ImageWithLabel(
-            new JustImage('clock', {x: NaN, y: NaN}, imgClockSize, imgClockSize),
-            new Text(NaN, NaN, imgClockSize, 'time'),
-            {x: WIDTH / 2, y: firstY + intervalY})
-        
-        this.roundText = new Text(WIDTH / 2, firstY + 2 * intervalY, imgClockSize, 'error')
-        if (old) {
-            this.background.color = old.color
-            this.playerText.text = old.player
-            this.timeInfo.textString = old.time
-            this.roundText.text = old.round
-        }
+        const u = this.unit = Math.min(WIDTH / 100, HEIGHT / 62), wide = WIDTH / HEIGHT > 1.75
+        const groups = this.visible ? preTurnOrder().length : 0
+        const ribbon = (wide ? 6.4 : 6) * u, stats = (wide ? 5 : 5.2) * u, top = (wide ? 4 : 4.5) * u
+        const button = (wide ? 5.4 : 6.2) * u, row = (wide ? 6.2 : 7) * u
+        const width = wide ? 0.8 * WIDTH : Math.min(0.62 * WIDTH, 76 * u) * (gameSettings.isOnline ? 1.25 : 1)
+        const height = Math.min(0.96 * HEIGHT, 2 * u + ribbon + stats + top + groups * row + 2.5 * u + button + 2.2 * u)
+        const x = (WIDTH - width) / 2, y = (HEIGHT - height) / 2
+        this.sheet = {x, y, width, height}
+        const ribbonWidth = Math.min(0.5 * width, 40 * u)
+        this.ribbon = {x: (WIDTH - ribbonWidth) / 2, y: y + 2 * u, width: ribbonWidth, height: ribbon}
+        this.statsY = this.ribbon.y + ribbon + stats
+        const buttonWidth = (wide ? 24 : 28) * u
+        this.button = {x: (WIDTH - buttonWidth) / 2, y: y + height - 2.2 * u - button, width: buttonWidth, height: button}
     }
     get visible() {
         return this.#visible
@@ -63,11 +61,10 @@ class NextTurnPauseInterface {
     set visible(boolean) {
         this.#visible = boolean
         if (boolean) {
-            this.background.color = players[whooseTurn].hexColor
+            this.seat = {index: whooseTurn, color: players[whooseTurn].hexColor}
             this.timeInfo.textString = timer.timerText
             this.goldFormula = parseGoldFormula(goldFormulaText(players[whooseTurn].gold, players[whooseTurn].income))
-            this.playerText.text = 'Player ' + whooseTurn
-            this.roundText.text = 'Round ' + gameRound
+            this.roundText = 'Round ' + gameRound
         }
         else {
             timer.updateLastPause()
@@ -84,45 +81,220 @@ class NextTurnPauseInterface {
         }
         return false
     }
-    drawGold(ctx) {
-        if (!this.goldFormula)
-            return
-        const f = this.goldSize, y = this.goldY, gap = 0.2 * f, pad = 0.35 * f, h = this.goldPlaqueHeight
-        const width = f + gap + goldFormulaWidth(ctx, this.goldFormula, f)
-        const x = WIDTH / 2 - width / 2
+    font(size, weight = 700) {
+        return `${weight} ${size}px ${Text.defaultFamily}`
+    }
+    drawText(ctx, text, x, y, font, color, align = 'left') {
+        ctx.font = font
+        ctx.fillStyle = color
+        ctx.textAlign = align
+        ctx.textBaseline = 'middle'
+        ctx.fillText(text, x, y)
+    }
+    drawSheet(ctx) {
+        const {x, y, width, height} = this.sheet, u = this.unit
         ctx.save()
-        roundedRectPath(ctx, x - pad, y - h / 2, width + 2 * pad, h, 0.3 * h)
-        ctx.globalAlpha = 0.92
-        ctx.fillStyle = '#f4e6c4'
+        ctx.shadowColor = 'rgba(0, 0, 0, 0.6)'
+        ctx.shadowBlur = 4 * u
+        ctx.shadowOffsetY = u
+        const fill = ctx.createLinearGradient(0, y, 0, y + height)
+        fill.addColorStop(0, '#d9c9a4')
+        fill.addColorStop(1, '#c9b68b')
+        roundedRectPath(ctx, x, y, width, height, 1.6 * u)
+        ctx.fillStyle = fill
         ctx.fill()
-        ctx.globalAlpha = 1
-        ctx.strokeStyle = TRAIN_PANEL_GOLD
-        ctx.lineWidth = Math.max(1, 0.04 * f)
+        ctx.shadowColor = 'transparent'
+        ctx.lineWidth = Math.max(1.5, 0.25 * u)
+        ctx.strokeStyle = 'rgba(139, 101, 40, 0.6)'
         ctx.stroke()
+        // The button's warm glow, under the texts.
+        const button = this.button, cx = button.x + button.width / 2, cy = button.y + button.height / 2
+        const halo = ctx.createRadialGradient(cx, cy, 0.2 * button.width, cx, cy, 0.85 * button.width)
+        halo.addColorStop(0, 'rgba(255, 190, 90, 0.5)')
+        halo.addColorStop(1, 'rgba(255, 190, 90, 0)')
+        ctx.clip()
+        ctx.fillStyle = halo
+        ctx.fillRect(x, y, width, height)
+        ctx.restore()
+    }
+    drawRibbon(ctx) {
+        const {x, y, width, height} = this.ribbon, u = this.unit, drop = 1.2 * u
+        ctx.save()
+        ctx.globalAlpha = 0.8
+        ctx.fillStyle = mutedColor(this.seat.color, 0.45, 0.7)
+        for (const [edge, side] of [[x, -1], [x + width, 1]]) {
+            const outer = edge + side * 2.6 * u, inner = edge - side * 1.6 * u
+            tracePolygon(ctx, [{x: outer, y: y + drop}, {x: inner, y: y + drop}, {x: inner, y: y + height + drop},
+                {x: outer, y: y + height + drop}, {x: edge + side * 1.1 * u, y: y + height / 2 + drop}])
+            ctx.fill()
+        }
+        ctx.globalAlpha = 1
+        ctx.fillStyle = mutedColor(this.seat.color, 0.78, 0.75)
+        ctx.fillRect(x, y, width, height)
+        const shade = ctx.createLinearGradient(0, y, 0, y + height)
+        shade.addColorStop(0, 'rgba(255, 255, 255, 0.18)')
+        shade.addColorStop(1, 'rgba(0, 0, 0, 0.15)')
+        ctx.fillStyle = shade
+        ctx.fillRect(x, y, width, height)
+        this.drawMedallion(ctx, this.seat.index, this.seat.color, x + 0.2 * u + 0.6 * height, y + height / 2, 0.58 * height)
+        this.drawText(ctx, 'Your turn', WIDTH / 2 + 0.6 * height, y + 0.54 * height, this.font(0.56 * height), '#fbf3e0', 'center')
+        ctx.restore()
+    }
+    // A seat's medallion: an ink ring, a white band and a disc in the seat's colour, lit from above, with its number.
+    drawMedallion(ctx, index, color, x, y, r) {
+        const disc = (radius, fill) => {
+            ctx.beginPath()
+            ctx.arc(x, y, radius, 0, 2 * Math.PI)
+            ctx.fillStyle = fill
+            ctx.fill()
+        }
+        ctx.save()
+        ctx.shadowColor = 'rgba(0, 0, 0, 0.5)'
+        ctx.shadowBlur = 0.35 * r
+        ctx.shadowOffsetY = 0.12 * r
+        disc(r, '#1b1424')
+        ctx.shadowColor = 'transparent'
+        disc(0.88 * r, '#ffffff')
+        disc(0.74 * r, color)
+        const shine = ctx.createLinearGradient(0, y - 0.74 * r, 0, y + 0.1 * r)
+        shine.addColorStop(0, 'rgba(255, 255, 255, 0.45)')
+        shine.addColorStop(1, 'rgba(255, 255, 255, 0)')
+        ctx.beginPath()
+        ctx.ellipse(x, y - 0.3 * r, 0.58 * r, 0.36 * r, 0, 0, 2 * Math.PI)
+        ctx.fillStyle = shine
+        ctx.fill()
+        ctx.lineJoin = 'round'
+        ctx.lineWidth = 0.16 * r
+        ctx.strokeStyle = 'rgba(20, 14, 30, 0.85)'
+        ctx.font = this.font(0.95 * r, 800)
+        ctx.textAlign = 'center'
+        ctx.textBaseline = 'middle'
+        ctx.strokeText(String(index), x, y + 0.06 * r)
+        this.drawText(ctx, String(index), x, y + 0.06 * r, this.font(0.95 * r, 800), '#ffffff', 'center')
+        ctx.restore()
+    }
+    // Two circling arrows.
+    drawRoundIcon(ctx, x, y, size, color) {
+        const r = 0.42 * size, c = 0.28 * size
+        ctx.save()
+        ctx.strokeStyle = ctx.fillStyle = color
+        ctx.lineWidth = Math.max(1.2, 0.1 * size)
+        ctx.lineCap = 'round'
+        for (const start of [-0.35, Math.PI - 0.35]) {
+            const end = start + 2.3, tangent = end + Math.PI / 2
+            ctx.beginPath()
+            ctx.arc(x, y, r, start, end)
+            ctx.stroke()
+            tracePolygon(ctx, [[-1.9, 0.55], [0, 0.5], [1.9, 0.55]].map(([turn, length]) => ({
+                x: x + r * Math.cos(end) + c * length * Math.cos(tangent + turn),
+                y: y + r * Math.sin(end) + c * length * Math.sin(tangent + turn)})))
+            ctx.fill()
+        }
+        ctx.restore()
+    }
+    drawHourglass(ctx, x, y, height, color) {
+        const w = 0.62 * height, h = height
+        ctx.save()
+        ctx.strokeStyle = ctx.fillStyle = color
+        ctx.lineWidth = Math.max(1.2, 0.09 * h)
+        ctx.lineJoin = ctx.lineCap = 'round'
+        ctx.beginPath()
+        for (const side of [-1, 1]) {
+            const end = y + side * h / 2
+            ctx.moveTo(x - w / 2, end)
+            ctx.lineTo(x + w / 2, end)
+            ctx.moveTo(x - 0.4 * w, end)
+            ctx.quadraticCurveTo(x - 0.4 * w, y + side * 0.1 * h, x, y)
+            ctx.quadraticCurveTo(x + 0.4 * w, y + side * 0.1 * h, x + 0.4 * w, end)
+        }
+        ctx.stroke()
+        ctx.beginPath()
+        ctx.moveTo(x - 0.28 * w, y + 0.42 * h)
+        ctx.quadraticCurveTo(x, y + 0.12 * h, x + 0.28 * w, y + 0.42 * h)
+        ctx.closePath()
+        ctx.fill()
+        ctx.restore()
+    }
+    // The coin and the panels' formula 'G + I = T' (TASK-1367) from x on line y.
+    drawGold(ctx, x, y, f) {
         const coin = assets.statGold
+        ctx.save()
+        ctx.globalAlpha = 0.85
         if (coin && coin.complete && coin.naturalWidth > 0)
             ctx.drawImage(coin, x, y - f / 2, f, f)
+        drawGoldFormula(ctx, this.goldFormula, x + 1.2 * f, y, f, Infinity)
         ctx.restore()
-        drawGoldFormula(ctx, this.goldFormula, x + f + gap, y, f, Infinity)
+    }
+    // The stats centred on the sheet: round, gold (hidden under fog) and time.
+    drawStats(ctx) {
+        const u = this.unit, y = this.statsY, f = 2.6 * u, font = this.font(f), ink = NextTurnPauseInterface.INK
+        const labelled = (icon, text) => {
+            ctx.font = font
+            return {width: 2.8 * u + ctx.measureText(text).width, draw: x => {
+                icon.call(this, ctx, x + 1.1 * u, y, 2.4 * u, ink)
+                this.drawText(ctx, text, x + 2.8 * u, y + 0.1 * u, font, ink)
+            }}
+        }
+        ctx.save()
+        const items = [labelled(this.drawRoundIcon, this.roundText), labelled(this.drawHourglass, this.timeInfo.textString)]
+        if (!isFogOfWar && this.goldFormula)
+            items.splice(1, 0, {width: 1.2 * f + goldFormulaWidth(ctx, this.goldFormula, f), draw: x => this.drawGold(ctx, x, y, f)})
+        const gap = 5 * u
+        let x = (WIDTH - items.reduce((sum, item) => sum + item.width, gap * (items.length - 1))) / 2
+        for (const item of items) {
+            item.draw(x)
+            x += item.width + gap
+        }
+        ctx.restore()
+    }
+    drawButton(ctx) {
+        const {x, y, width, height} = this.button, u = this.unit, cx = x + width / 2, cy = y + height / 2
+        ctx.save()
+        ctx.shadowColor = 'rgba(120, 60, 0, 0.55)'
+        ctx.shadowBlur = 1.2 * u
+        ctx.shadowOffsetY = 0.45 * u
+        const fill = ctx.createLinearGradient(0, y, 0, y + height)
+        fill.addColorStop(0, '#ffe6a6')
+        fill.addColorStop(0.45, '#ffc25a')
+        fill.addColorStop(1, '#d9822a')
+        roundedRectPath(ctx, x, y, width, height, height / 2)
+        ctx.fillStyle = fill
+        ctx.fill()
+        ctx.shadowColor = 'transparent'
+        ctx.lineWidth = Math.max(2, 0.28 * u)
+        ctx.strokeStyle = '#fff4d6'
+        ctx.stroke()
+        const rim = 0.45 * u
+        roundedRectPath(ctx, x - rim, y - rim, width + 2 * rim, height + 2 * rim, height / 2 + rim)
+        ctx.lineWidth = Math.max(1.2, 0.22 * u)
+        ctx.strokeStyle = '#6b3f10'
+        ctx.stroke()
+
+        const ink = NextTurnPauseInterface.BUTTON_INK, t = 0.2 * height
+        this.drawText(ctx, 'Start turn', cx - 1.2 * u, cy + 0.05 * u, this.font(0.48 * height, 800), ink, 'center')
+        const tip = cx + ctx.measureText('Start turn').width / 2 + 0.6 * u
+        tracePolygon(ctx, [{x: tip, y: cy - t}, {x: tip + 1.5 * t, y: cy}, {x: tip, y: cy + t}])
+        ctx.fill()
+        ctx.restore()
     }
     draw(ctx) {
         if (!this.visible)
             return
 
-        this.background.draw(ctx)
+        this.layout()
+        ctx.save()
+        ctx.globalAlpha = 0.4
+        ctx.fillStyle = this.seat.color
+        ctx.fillRect(0, 0, WIDTH, HEIGHT)
+        ctx.restore()
         // TASK-1868: online the turn clock (the server's, TASK-807) runs behind this screen, so its time is redrawn
         // every frame as Timer.draw does and equals the in-game timer when the screen closes. Offline and hot-seat
         // the clock is stopped while the screen is shown, so their text stays the one set when it opened.
-        if (typeof gameSettings !== 'undefined' && gameSettings.isOnline) {
+        if (gameSettings.isOnline)
             this.timeInfo.textString = timer.timerText
-            this.timeInfo.trim()
-        }
-        this.timeInfo.draw(ctx)
-        
-        if (!isFogOfWar)
-            this.drawGold(ctx)
-        
-        this.roundText.draw(ctx)
-        this.playerText.draw(ctx)
+        this.drawSheet(ctx)
+        this.drawRibbon(ctx)
+        this.drawStats(ctx)
+        this.drawButton(ctx)
     }
 }
