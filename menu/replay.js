@@ -158,6 +158,236 @@ function replayHashLike(endHash) {
     return endHash.length === 64 && typeof stateHash == 'function' ? stateHash() : replayStateHash()
 }
 
+// One round of a co-op server recording (TASK-1866). Co-op seats share the round: a seat plays on the united board of
+// the turns its teammates committed before (server/index.js unitedCoopView), so its endHash covers those turns too.
+// The recording lists the turns by component and does not say in which order they were committed: solveNext() finds the
+// next committed turn, the one that reaches its endHash on the united board of the turns found so far.
+//   committed  per component of the round, how many of its turns are found;
+//   united     the board with those turns;
+//   starts     turn index -> the board the seat's turn starts from; ends: the board its actions leave.
+// A forfeited seat's turn is played by the server on its component's board alone (server/forfeit.js). A turn no
+// candidate explains starts as in a competitive round (ReplaySession.componentTurnStart) and is marked as drift.
+class ReplayCoopRound {
+    constructor(session, round) {
+        this.session = session
+        this.round = round
+        this.opening = session.snapshotBoard(round)
+        const components = new Map()
+        session.recording.turns.forEach((turn, index) => {
+            if (turn.round !== round || turn.component < 1) return
+            if (!components.has(turn.component)) components.set(turn.component, [])
+            components.get(turn.component).push(index)
+        })
+        this.components = [...components.keys()].sort((a, b) => a - b).map(component => components.get(component))
+        this.starts = new Map()
+        this.ends = new Map()
+        this.prepared = new Map()
+        this.ownRows = new Map()
+        this.committed = this.components.map(() => 0)
+        this.united = this.opening
+        // The united boards passed on the way, newest first; lateView: the one a turn started from last, if any.
+        this.earlier = []
+        this.lateView = null
+        this.view = null
+        this.cellComponents = this.findCellComponents()
+    }
+    // Solves only as far as the turn asked for, so a round of many seats does not stop the viewer at its start.
+    startOf(index) {
+        while (!this.starts.has(index)) this.solveNext()
+        return this.starts.get(index)
+    }
+    turn(index) {
+        return this.session.recording.turns[index]
+    }
+    // A lost seat: the server plays its turn as soon as its component reaches it (advanceAutomatedComponent).
+    isAutomated(index) {
+        const player = this.opening.players[this.turn(index).playerIndex]
+        return !player.towns.length && !player.units.length
+    }
+    // The component's own board after its first `count` turns.
+    componentBoard(component, count) {
+        return count ? this.ends.get(this.components[component][count - 1]) : this.opening
+    }
+    // The component whose seats can reach the cell in this round (server/index.js unitedComponentFields), 0 for none.
+    // The boards loaded for it also give the turn starts of the components' first seats.
+    findCellComponents() {
+        const owners = this.opening.grid.map(column => column.map(() => 0))
+        const paint = (playerIndex, component) => {
+            const way = new InfluenceFieldWay(grid)
+            for (const column of grid.arr) {
+                for (const cell of column) {
+                    if (cell.hexagon.playerColor != playerIndex) continue
+                    way.paintInfluenceField(cell.coord, 0)
+                    if (!cell.unit.isEmpty())
+                        way.paintInfluenceField(cell.coord, cell.unit.speed + (cell.unit.range || 0))
+                }
+            }
+            way.influenceFieldVisited.forEach((column, x) => column.forEach((value, y) => {
+                if (value) owners[x][y] = component
+            }))
+        }
+        this.components.forEach((turns, component) => turns.forEach((index, position) => {
+            if (this.isAutomated(index)) return
+            const {playerIndex} = this.turn(index)
+            const prepared = this.session.preparedTurnState(this.opening, playerIndex, () => paint(playerIndex, component))
+            paint(playerIndex, component)
+            if (!position) this.prepared.set(index, prepared)
+        }))
+        return owners
+    }
+    overlay(board, component, position) {
+        const index = this.components[component][position]
+        const {playerIndex} = this.turn(index)
+        if (!this.prepared.has(index))
+            this.prepared.set(index, this.session.preparedTurnState(this.componentBoard(component, position), playerIndex))
+        ReplaySession.overlayPreparedTurn(board, this.prepared.get(index), playerIndex)
+    }
+    // The turn's recorded actions on a board; returns the board after them and its hash.
+    play(board, index) {
+        const turn = this.turn(index)
+        this.session.loadBoard(board)
+        for (const action of this.session.turnActionIndexes(turn, false)) {
+            this.session.restoreRulesFog()
+            this.session.runAction(turn.actions[action])
+        }
+        replayClearSelection()
+        const hash = this.session.turnHash(turn.endHash)
+        return {hash, board: this.session.boardObject()}
+    }
+    // The cells of a list's rows in the component's own field, in the order its board has them after `count` turns.
+    ownRowCells(component, count, name) {
+        const key = component + ',' + count + ',' + name
+        if (!this.ownRows.has(key)) {
+            const source = this.componentBoard(component, count)
+            const rows = source[name] || source.players.flatMap(player => player[name])
+            this.ownRows.set(key, rows.map(row => row.coord).filter(({x, y}) => this.cellComponents[x][y] === component)
+                .map(({x, y}) => x + ',' + y))
+        }
+        return this.ownRows.get(key)
+    }
+    // server/index.js orderReplayRows: every list of the united board in the order of the component boards, each
+    // giving the order of the rows in its own field. The hash covers the order.
+    orderRows(board, committed) {
+        const ordering = name => {
+            const ranks = new Map()
+            committed.forEach((count, component) => {
+                for (const cell of this.ownRowCells(component, count, name)) ranks.set(cell, ranks.size)
+            })
+            const rank = row => ranks.get(row.coord.x + ',' + row.coord.y) ?? ranks.size
+            return rows => rows.slice().sort((a, b) => rank(a) - rank(b))
+        }
+        const units = ordering('units')
+        const towns = ordering('towns')
+        const result = {...board, players: board.players.map(player =>
+            ({...player, units: units(player.units), towns: towns(player.towns)}))}
+        for (const name of ['external', 'externalProduction', 'nature', 'goldmines'])
+            result[name] = ordering(name)(result[name])
+        return result
+    }
+    // The board emitted to the seat whose turn is next in `component` (getTurnGameObjectForEmit): the united board with
+    // every pending seat's turn start on it.
+    unitedStart(view, component) {
+        if (!view.emitted) {
+            view.emitted = this.orderRows(view.board, view.committed)
+            this.components.forEach((turns, other) => {
+                if (view.committed[other] < turns.length) this.overlay(view.emitted, other, view.committed[other])
+            })
+        }
+        return {...view.emitted, whooseTurn: this.turn(this.components[component][view.committed[component]]).playerIndex}
+    }
+    // The component's next turn start on a board without the other pending seats' turn starts.
+    aloneStart(board, component) {
+        const position = this.committed[component]
+        const start = {...board, players: board.players.slice(),
+            whooseTurn: this.turn(this.components[component][position]).playerIndex}
+        this.overlay(start, component, position)
+        return start
+    }
+    // Plays the turn from a candidate start; true (and the turn is solved) when it reaches the recorded end hash.
+    reaches(index, start, accept = false) {
+        const end = this.play(start, index)
+        if (!accept && end.hash !== this.turn(index).endHash) return false
+        this.starts.set(index, start)
+        this.ends.set(index, end.board)
+        return true
+    }
+    // The turn is committed: united is the board with it.
+    commit(component, united) {
+        this.earlier.unshift(this.view)
+        this.committed = this.committed.slice()
+        ++this.committed[component]
+        this.united = united
+        this.view = null
+    }
+    // The united board after a turn played on the emitted board: its end without the pending seats' turn starts (parallel
+    // seats never touch each other's cells).
+    withoutTurnStarts(end, component) {
+        const board = {...end, players: end.players.slice()}
+        this.components.forEach((turns, other) => {
+            if (other !== component && this.committed[other] < turns.length)
+                ReplaySession.overlayPreparedTurn(board, {player: this.united.players[this.turn(turns[this.committed[other]]).playerIndex],
+                    external: this.united.external, externalProduction: this.united.externalProduction},
+                    this.turn(turns[this.committed[other]]).playerIndex)
+        })
+        return board
+    }
+    solveNext() {
+        this.view ||= {committed: this.committed, board: this.united}
+        const pending = this.components.map((turns, component) => ({component, index: turns[this.committed[component]]}))
+            .filter(({index}) => index !== undefined)
+        const automated = pending.find(({index}) => this.isAutomated(index))
+        if (automated) {
+            const {component, index} = automated
+            const {playerIndex} = this.turn(index)
+            const start = {...this.componentBoard(component, this.committed[component]), whooseTurn: playerIndex}
+            this.session.loadBoard(start)
+            externalNextTurn()
+            natureNextTurn()
+            players[playerIndex].nextTurn()
+            const end = this.session.boardObject()
+            this.starts.set(index, start)
+            this.ends.set(index, end)
+            // server/orderedReplay.js: on the united board only the seat's fields but its units and towns change.
+            const {units, towns, ...fields} = end.players[playerIndex]
+            const board = {...this.united, players: this.united.players.slice()}
+            board.players[playerIndex] = {...board.players[playerIndex], ...fields}
+            this.commit(component, board)
+            return
+        }
+        const logged = pending.filter(({index}) => this.turn(index).endHash)
+        // A turn that ended before a teammate's commit reached its seat starts from an earlier united board.
+        const startsFrom = (view, {component, index}) => view.committed[component] === this.committed[component] &&
+            this.reaches(index, this.unitedStart(view, component))
+        let late = this.lateView && logged.find(turn => startsFrom(this.lateView, turn))
+        if (!late) {
+            this.lateView = null
+            const next = logged.find(turn => startsFrom(this.view, turn))
+            if (next) {
+                this.commit(next.component, this.withoutTurnStarts(this.ends.get(next.index), next.component))
+                return
+            }
+            late = logged.find(turn => this.lateView = this.earlier.find(view => startsFrom(view, turn))) ||
+                logged.find(({component, index}) => this.reaches(index,
+                    this.aloneStart(this.componentBoard(component, this.committed[component]), component)))
+        }
+        // A turn without a log (a kicked seat, an expired deadline) changes nothing, but its seat is not pending any more.
+        const unlogged = !late && pending.find(({index}) => !this.turn(index).endHash)
+        if (unlogged) {
+            const {component, index} = unlogged
+            this.starts.set(index, this.unitedStart(this.view, component))
+            this.ends.set(index, this.componentBoard(component, this.committed[component]))
+            this.commit(component, this.united)
+            return
+        }
+        if (!late) {
+            late = logged[0]
+            this.reaches(late.index, this.session.componentTurnStart(late.index,
+                this.componentBoard(late.component, this.committed[late.component])), true)
+        }
+        this.commit(late.component, this.play(this.aloneStart(this.united, late.component), late.index).board)
+    }
+}
+
 class ReplaySession {
     static parse(source) {
         const recording = typeof source === 'string' ? JSON.parse(source) : source
@@ -184,6 +414,7 @@ class ReplaySession {
         this.serverTurns = this.recording.turns.every(turn => Number.isInteger(turn.component))
         this.snapshotBoards = new Map()
         this.boardOnline = false
+        this.coopRound = null
         // The Grid the last seek left on screen (keepShownGrid).
         this.shownGrid = null
         this.playTimer = null
@@ -191,12 +422,12 @@ class ReplaySession {
         this.buildTimeline()
     }
     // Compacted view: an undo and the action it undid are both left out.
-    turnActionIndexes(turn) {
+    turnActionIndexes(turn, showUndos = this.showUndos) {
         const indexes = []
         turn.actions.forEach((action, index) => {
             if (action.t === 'end')
                 return
-            if (action.t === 'undo' && !this.showUndos) {
+            if (action.t === 'undo' && !showUndos) {
                 indexes.pop()
                 return
             }
@@ -287,9 +518,10 @@ class ReplaySession {
         return this.snapshotBoards.get(round)
     }
     // server/index.js prepareHumanTurnState: the player's part of the board after its turn start (income, moves,
-    // productions), from board.
-    preparedTurnState(board, playerIndex) {
+    // productions), from board. onLoaded runs on the loaded board before the turn start.
+    preparedTurnState(board, playerIndex, onLoaded = null) {
         this.loadBoard({...board, whooseTurn: playerIndex})
+        onLoaded?.()
         const player = players[playerIndex]
         if (playerIndex >= 1 && player && !player.isNeutral && !player.isLost) {
             externalNextTurn()
@@ -298,15 +530,36 @@ class ReplaySession {
         const game = this.boardObject()
         return {player: game.players[playerIndex], external: game.external, externalProduction: game.externalProduction}
     }
-    // A server recording's turn start, as getTurnGameObjectForEmit (server/index.js) emitted it to the player: the
-    // board of its round component so far (the round snapshot for the component's first turn, else the board the
-    // previous turn left) with, for every human component of the round in order (component 0 is the neutral 0's
-    // automatic turn), the prepared turn state of its head overlaid (the player, and its own external rows): the
-    // acting player's from that board, another component's opening turn's from the round snapshot.
+    // The overlay of a prepared turn state on a board (server/orderedReplay.js overlayPreparedTurn): the player and its
+    // own external rows. Replaces the board's lists (board.players must be the caller's own array), never edits them.
+    static overlayPreparedTurn(board, prepared, playerIndex) {
+        const owned = row => board.grid[row.coord.x][row.coord.y] == playerIndex
+        board.players[playerIndex] = prepared.player
+        board.external = board.external.filter(row => !owned(row)).concat(prepared.external.filter(owned))
+        board.externalProduction = board.externalProduction.filter(row => !owned(row))
+            .concat(prepared.externalProduction.filter(owned))
+    }
+    // A server recording's turn start, as getTurnGameObjectForEmit (server/index.js) emitted it to the player. In co-op
+    // it holds the teammates' turns committed before (ReplayCoopRound).
     serverTurnStart(turnIndex) {
         const turn = this.recording.turns[turnIndex]
+        if (turn.component > 0 && this.snapshotBoard(turn.round).gameSettings?.coop) {
+            // The round shown last is kept: every turn start and step back in it reads it.
+            if (this.coopRound?.round !== turn.round) this.coopRound = new ReplayCoopRound(this, turn.round)
+            this.loadBoard(this.coopRound.startOf(turnIndex))
+            return
+        }
+        this.loadBoard(this.componentTurnStart(turnIndex,
+            this.snapshotFor(turnIndex) ? this.snapshotBoard(turn.round) : this.boardObject()))
+    }
+    // A turn start in a round whose components keep their own boards (competitive): base, the board of its round
+    // component so far (the round snapshot for the component's first turn, else the board the previous turn left) with,
+    // for every human component of the round in order (component 0 is the neutral 0's automatic turn), the prepared turn
+    // state of its head overlaid (the player, and its own external rows): the acting player's from that board, another
+    // component's opening turn's from the round snapshot.
+    componentTurnStart(turnIndex, base) {
+        const turn = this.recording.turns[turnIndex]
         const snapshot = this.snapshotBoard(turn.round)
-        const base = this.snapshotFor(turnIndex) ? snapshot : this.boardObject()
         const board = {...base, whooseTurn: turn.playerIndex}
         if (turn.component > 0) {
             const heads = new Map()
@@ -318,15 +571,11 @@ class ReplaySession {
             board.players = board.players.slice()
             for (const component of [...heads.keys()].sort((a, b) => a - b)) {
                 const index = heads.get(component)
-                const prepared = this.preparedTurnState(component === turn.component ? base : snapshot, index)
-                const owned = row => board.grid[row.coord.x][row.coord.y] == index
-                board.players[index] = prepared.player
-                board.external = board.external.filter(row => !owned(row)).concat(prepared.external.filter(owned))
-                board.externalProduction = board.externalProduction.filter(row => !owned(row))
-                    .concat(prepared.externalProduction.filter(owned))
+                ReplaySession.overlayPreparedTurn(board,
+                    this.preparedTurnState(component === turn.component ? base : snapshot, index), index)
             }
         }
-        this.loadBoard(board)
+        return board
     }
     // The rules part of a turn change (advanceOfflineTurn without saves, UI and AI).
     advanceTo(playerIndex) {
@@ -344,6 +593,16 @@ class ReplaySession {
     restoreRulesFog() {
         if (isFogOfWar && grid.visionWay)
             players[whooseTurn].changeFogOfWarByVision()
+    }
+    runAction(action) {
+        let result
+        try {
+            result = typeof applyAction == 'function' ? applyAction(replayEngineAction(action)) : replayExecuteAction(action)
+        } catch (error) {
+            console.log('replay action failed', error)
+            result = {ok: false, reason: String(error && error.message || error)}
+        }
+        return {ok: !!(result && result.ok), reason: result && result.reason}
     }
     applyEntry(entryIndex, animate = false) {
         const entry = this.entries[entryIndex]
@@ -363,14 +622,7 @@ class ReplaySession {
             const action = entry.action
             const unit = action.t === 'unit' ? grid.getUnit(action.from) : null
             const path = animate && unit && unit.notEmpty() ? replayUnitPath(action.from, action.to) : null
-            let result
-            try {
-                result = typeof applyAction == 'function' ? applyAction(replayEngineAction(action)) : replayExecuteAction(action)
-            } catch (error) {
-                console.log('replay action failed', error)
-                result = {ok: false, reason: String(error && error.message || error)}
-            }
-            this.results[entryIndex] = {ok: !!(result && result.ok), reason: result && result.reason}
+            this.results[entryIndex] = this.runAction(action)
             if (path && unit && !unit.killed && !coordsEqually(unit.coord, action.from)) {
                 const end = path.findIndex(cell => coordsEqually(cell, unit.coord))
                 if (end > 0) moveTween.start(unit, path.slice(0, end + 1))
