@@ -218,8 +218,13 @@ function floodBoxMeetsCell(x, y, halfWidth, halfHeight) {
 }
 
 // TASK-2009: where the wave's pictures lie, from assets/atmosphere/surf/offsets.json: [x, y, width, height] in the files' pixels, 150
-// a hex radius, with the cell's centre at (300, 300), for side 3. (The 'edge-' pictures are not drawn yet: TASK-2010.)
+// a hex radius, with the cell's centre at (300, 300), for side 3.
 const FLOOD_SURF = {
+    'edge-000': [77, 167, 204, 163], 'edge-001': [81, 108, 211, 224], 'edge-010': [56, 168, 225, 134], 'edge-011': [59, 108, 232, 195],
+    'edge-100': [76, 167, 223, 182], 'edge-101': [75, 107, 226, 243], 'edge-110': [56, 168, 248, 134], 'edge-111': [78, 127, 222, 176],
+    'edge-200': [74, 167, 209, 198], 'edge-201': [87, 89, 200, 275], 'edge-210': [56, 168, 243, 134], 'edge-211': [80, 88, 219, 215],
+    'edge-300': [74, 167, 186, 174], 'edge-301': [65, 97, 216, 244], 'edge-310': [56, 168, 215, 134], 'edge-311': [56, 106, 224, 198],
+    'edge-400': [76, 167, 184, 182], 'edge-401': [75, 97, 206, 251], 'edge-410': [56, 168, 234, 134], 'edge-411': [78, 106, 202, 197],
     'surf-000': [81, 167, 179, 137], 'surf-001': [82, 114, 200, 194], 'surf-010': [76, 168, 184, 134], 'surf-011': [79, 113, 202, 190],
     'surf-100': [79, 167, 217, 166], 'surf-101': [79, 124, 220, 211], 'surf-110': [76, 168, 231, 134], 'surf-111': [85, 143, 213, 160],
     'surf-200': [76, 167, 191, 194], 'surf-201': [117, 106, 155, 255], 'surf-210': [76, 168, 220, 134], 'surf-211': [99, 105, 197, 198],
@@ -298,7 +303,8 @@ const floodCoastArt = {
         }
         return picture
     },
-    // The coast of board's cells (x, y) from show(x, y), for the sides where the sea itself is shown: every quiet shoreline, then every wave.
+    // The coast of board's cells (x, y) from show(x, y), for the sides where the sea itself is shown or the map ends ('edge-', the first
+    // flood's: TASK-2010): every quiet shoreline, then every wave.
     draw(ctx, board, range, show) {
         const look = floodLook(), r = basis.r, t = ctx.getTransform(), px = r * Math.hypot(t.a, t.b), waves = []
         const put = (c, {canvas, x, y, width, height}) => ctx.drawImage(canvas, c.x + x * r, c.y + y * r, width * r, height * r)
@@ -311,7 +317,7 @@ const floodCoastArt = {
                 for (let k = 0; k < 6; ++k) {
                     if (!(names ? names[k] : shores >> k & 1)) continue
                     const [q, s] = FLOOD_SIDES[k], x = i + q, over = board.arr[x]?.[j - (i >> 1) + s + (x >> 1)]
-                    if (!over || !atmosphericLighting.seaShown(board, over)) continue
+                    if (!names?.[k].startsWith('edge-') && !(over && atmosphericLighting.seaShown(board, over))) continue
                     if (names) waves.push([c, names[k], k])
                     else sides |= 1 << k
                 }
