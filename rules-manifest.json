@@ -1,7 +1,7 @@
 {
   "format": 1,
   "algorithm": "sha256(path NUL bytes NUL ...)",
-  "rulesVersion": "662a8033487d4082114f211205739cc2dce04de6de76c6cc1815ea231f973ac2",
+  "rulesVersion": "be519139a3d9f0ec37721a866af38758fc5c9f8cd5778661dfc5a4b79fdc28de",
   "scripts": [
     {
       "path": "options/assert.js",
@@ -30,8 +30,8 @@
     },
     {
       "path": "options/gamestart.js",
-      "sha256": "657f91f42b984e8d0b571b779929c91a9e17806de33efe4887b2ce20982d6bb1",
-      "bytes": 105465
+      "sha256": "1c1ac17fbdd7b622d47ab77d6ba729c73b81c76bae4765a8f83e6464437bdcd3",
+      "bytes": 105472
     },
     {
       "path": "options/tutorials.js",
@@ -100,8 +100,8 @@
     },
     {
       "path": "ai/coop-map-scaling.js",
-      "sha256": "2aae0799448d18d145ed939a672e85d7689e3908a8f01088818699573885f078",
-      "bytes": 8658
+      "sha256": "b0b05daefe23523c0f2f3b9bfa44c6f8707f62f90460956ce737b87b8b10f4df",
+      "bytes": 8736
     },
     {
       "path": "ai/coop-hex-geometry.js",

@@ -366,7 +366,7 @@ class GameMap {
         gameSettings.mapShape = this.mapShape
         if (this.coop) {
             gameSettings.coop = {...JSON.parse(JSON.stringify(this.coop)), balanceVersion: 2}
-            // TASK-1905: the flood starts by map size (tiny 15, normal 30, big 40); tutorials keep their own round.
+            // TASK-1905: the flood starts by map size (TASK-2066: round 15 on every size); tutorials keep their own round.
             const coopSuddenDeathRound = getCoopSizeSuddenDeathRound(this.coop)
             if (coopSuddenDeathRound !== undefined) gameSettings.coop.suddenDeathRound = coopSuddenDeathRound
         }

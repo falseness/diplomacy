@@ -1,9 +1,10 @@
 // Shared baseline targets for current co-op generation. Valley capacity may enlarge the side.
-// suddenDeathRound (TASK-1905): the round the flood starts; GameMap.start stores it in gameSettings.coop.
+// suddenDeathRound (TASK-1905): the round the flood starts, 15 on every size (TASK-2066); GameMap.start stores it in
+// gameSettings.coop, so games started with another round keep it.
 const COOP_SCALING_PRESETS = Object.freeze({
     tiny: Object.freeze({baseSide: 15, minSide: 11, objectsPerHuman: 2, minesPerHuman: 2, suddenDeathRound: 15}),
-    normal: Object.freeze({baseSide: 25, minSide: 15, objectsPerHuman: 4, minesPerHuman: 4, suddenDeathRound: 30}),
-    big: Object.freeze({baseSide: 39, minSide: 21, objectsPerHuman: 5, minesPerHuman: 6, suddenDeathRound: 40})
+    normal: Object.freeze({baseSide: 25, minSide: 15, objectsPerHuman: 4, minesPerHuman: 4, suddenDeathRound: 15}),
+    big: Object.freeze({baseSide: 39, minSide: 21, objectsPerHuman: 5, minesPerHuman: 6, suddenDeathRound: 15})
 })
 // The sudden death round of a generated co-op map's size; undefined for tutorials, maps without a size preset and
 // declared test fixtures (generation.testFixture.generated === false: hand-placed boards whose size is only a label).
