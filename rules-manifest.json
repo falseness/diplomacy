@@ -1,7 +1,7 @@
 {
   "format": 1,
   "algorithm": "sha256(path NUL bytes NUL ...)",
-  "rulesVersion": "fbf50e1d48f41e1fb0df6266e26e31934c00e4c6e70995419b50c7b3f3534f6b",
+  "rulesVersion": "15f9ff077cb5ca6b5c7d651690d9a8a28e6bf1bb501e9a03ab2e0232bb60866b",
   "scripts": [
     {
       "path": "options/assert.js",
@@ -45,8 +45,8 @@
     },
     {
       "path": "options/tutorialManager.js",
-      "sha256": "5d55564a5a3f7d28a2b27668cb8f284b4a4900781f70e33de5611f7bb5617100",
-      "bytes": 24029
+      "sha256": "7dfdca25f18a09d205b40ee49d0123108cb2845959cc2dccc430d1a7d26bc737",
+      "bytes": 23984
     },
     {
       "path": "options/save.js",
@@ -150,8 +150,8 @@
     },
     {
       "path": "render/draw.js",
-      "sha256": "2f48eb49ec72d7d73e0259ccaa10f45e3477303ecda578343c8aea5dff5a19e5",
-      "bytes": 114250
+      "sha256": "842849b31a16aa3dc2c2ff70cf2431c562c9202a6ec3dd0fbddebfb5bea8bc22",
+      "bytes": 116891
     },
     {
       "path": "interface/entityinterface.js",
@@ -325,8 +325,8 @@
     },
     {
       "path": "sprites/entities/units/unit/interactionWithUnit.js",
-      "sha256": "1169973810f456b69c6e4511e2ce983a797ce78829e7bacd2fcdb10bce00c54f",
-      "bytes": 34940
+      "sha256": "6756f7946d49cb4567194477e2a433b7e685fae7511eaa5d9aee1afc1e556074",
+      "bytes": 34575
     },
     {
       "path": "sprites/entities/units/unit/unit.js",

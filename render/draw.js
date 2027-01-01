@@ -536,7 +536,7 @@ function paintDebugFps(ctx, text, fontSize, padding, color) {
 
 // Tutorial 0 tells a first-time player the goal and names the two turn buttons: a goal box at
 // the top centre between the menu and i buttons, and a label just above the undo and next-turn
-// buttons. When red has no moves left on its own turn, a big red arrow points at the next-turn
+// buttons. When red has no useful move left on its own turn (TASK-1966), a big red arrow points at the next-turn
 // button (drawTutorialArrow). The boxes drawn last are kept in drawTutorialHints.boxes, the arrow
 // in drawTutorialHints.arrow (null when none is drawn). Nothing is drawn while Retry or Next tutorial
 // switches tutorials (TutorialManager.switching). TASK-1679: until red's first unit selection in the game
@@ -583,8 +583,13 @@ function drawTutorialHints(ctx) {
         }
     }
 
-    // TASK-1717: the move hint (concept B) on the cell tutorialMoveHintTarget picks, under the goal and labels.
-    drawTutorialMoveHint(ctx)
+    // TASK-1966: on red's turn exactly one place is pointed at, the next click: the move hint (TASK-1717, concept B) on the
+    // cell tutorialHintTarget picks, under the goal and labels, or the next-turn arrow below. Nothing while the AI plays, its
+    // turn is played back or the result screen is up.
+    const redActs = whooseTurn === TUTORIAL_HUMAN_SLOT && !gameEvent.waitingMode && !tutorialResultInterface.visible &&
+        !(typeof turnPlaybackView !== 'undefined' && turnPlaybackView.active)
+    const target = redActs ? tutorialHintTarget() : null
+    drawTutorialMoveHint(ctx, target)
 
     // The goal box, shrunk if needed to fit between the menu and i buttons.
     const goal = [
@@ -620,13 +625,12 @@ function drawTutorialHints(ctx) {
             const y = Math.max(gap, rect.y - gap - height)
             return {name, text, x, y, width, height}
         })
-    // '0 moves in total' is the check the Enter key uses; no arrow while the AI plays or the
-    // result screen is up.
-    if (whooseTurn === 1 && !gameEvent.waitingMode && !players[1].findIdleUnit() &&
-        !tutorialResultInterface.visible) {
+    // No unit with moves (the Enter key's check) has anything useful left to do.
+    if (redActs && !target) {
         const goalBox = drawTutorialHints.boxes[0]
         drawTutorialArrow(ctx, unit, gap, font, [goalBox, ...labels,
-            ...[backToMenuButton, iButton, undoButton].map(button => button.rect)], labels[1], box, drawLine)
+            ...[backToMenuButton, iButton, undoButton].map(button => button.rect)], labels[1], box, drawLine,
+            players[1].findIdleUnit() ? 'End your turn' : 'No moves left: end your turn')
     }
     for (const {name, text, x, y, width, height} of labels) {
         box(name, x, y, width, height, [[{text, color: 'white'}]])
@@ -721,10 +725,9 @@ function tutorialHintText(ctx, parts, x, y) {
 // other hints and buttons (obstacles) is drawn. When none fits with the caption just above the arrow (a
 // narrow screen whose bottom row of labels leaves no room between them), the search runs again with the
 // caption lifted above whatever it overlaps.
-function drawTutorialArrow(ctx, unit, gap, font, obstacles, label, box, drawLine) {
+function drawTutorialArrow(ctx, unit, gap, font, obstacles, label, box, drawLine, text) {
     const rect = nextTurnButton.rect
     const lineWidth = Math.max(2, unit * 0.006)
-    const text = 'No moves left: end your turn'
     const captionWidth = ctx.measureText(text).width + font * 0.8
     const captionHeight = font * 1.5
     const overlaps = (a, b) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
@@ -846,29 +849,20 @@ function clickHintHexPath(ctx, x, y, r) {
     }
     ctx.closePath()
 }
-// TASK-1716: tutorial 0's move hint target (drawn by TASK-1717): once the 'click to control' hint is gone and until red's
-// first hit on a blue unit (TutorialManager.moveHint), the one cell the selected red unit should go to, as {x, y, attack}
-// or null. A unit next to a blue unit (hex distance 1) gets that unit's cell (attack: true; the nearest on screen if
+// TASK-1716: tutorial 0's move hint target (drawn by TASK-1717): once the 'click to control' hint is gone
+// (TutorialManager.moveHint), the one cell the selected red unit should go to, as {x, y, attack} or null.
+// A unit next to a blue unit (hex distance 1) gets that unit's cell (attack: true; the nearest on screen if
 // several). Otherwise the cells the selection's own search reached (unit.interaction.way, run by select(); no new
 // Way.create, it rebuilds the global border) within the unit's moves that it could stand on, the minimum of (hex
-// distance to the nearest blue unit, way steps, screen distance to the unit). Memoized by the selected unit, its coord
-// and moves, the action count, the round and the turn (tutorialMoveHintTarget.detail keeps the pick's keys).
+// distance to the nearest blue unit, way steps, screen distance to the unit), if it is nearer to a blue unit than the unit
+// stands now (TASK-1966). Memoized by the selected unit, its coord and moves, the action count, the round and the turn
+// (tutorialMoveHintTarget.detail keeps the pick's keys).
 function tutorialHexDistance(a, b) {
     const dq = b.x - a.x, dr = (b.y - (b.x - (b.x & 1)) / 2) - (a.y - (a.x - (a.x & 1)) / 2)
     return Math.max(Math.abs(dq), Math.abs(dr), Math.abs(dq + dr))
 }
-function tutorialMoveHintTarget() {
-    const unit = gameEvent.selected
-    if (!gameSettings.tutorial || gameSettings.tutorial.id !== 'tutorial-0' || TutorialManager.switching ||
-            TutorialManager.clickHint || !TutorialManager.moveHint || whooseTurn !== TUTORIAL_HUMAN_SLOT ||
-            gameEvent.waitingMode || tutorialResultInterface.visible || !unit || !unit.isUnit || unit.killed ||
-            unit.playerColor !== TUTORIAL_HUMAN_SLOT || !(unit.moves > 0) || !unit.coord || !unit.interaction ||
-            !unit.interaction.way)
-        return null
-    const key = [unit.coord.x, unit.coord.y, unit.moves, actionManager.arr.length, gameRound, whooseTurn].join(',')
-    const memo = tutorialMoveHintTarget.memo
-    if (memo && memo.unit === unit && memo.key === key)
-        return memo.target
+// The pick for one unit over a search of its moves: {target, detail}, both null when it has no useful cell or hit.
+function tutorialMoveHintPick(unit, way) {
     const enemies = players[TUTORIAL_AI_SLOT].units.filter(u => !u.killed && u.coord)
     const screenOf = c => {
         const t = biasToTransition(c.x, c.y)
@@ -887,28 +881,74 @@ function tutorialMoveHintTarget() {
         target = {x: best.x, y: best.y, attack: true}
         detail = {attack: true, enemies: adjacent.length, screen: best.screen}
     } else if (enemies.length) {
-        const way = unit.interaction.way, candidates = []
+        const candidates = []
         for (const [cellKey, steps] of way.distanceOf) {
             const c = {x: Math.floor(cellKey / WAY_KEY_STRIDE), y: cellKey % WAY_KEY_STRIDE}
             if (!(steps > 0 && steps <= unit.moves) || isCoordNotOnMap(c, grid.arr.length, grid.arr[0].length))
                 continue
             const cell = grid.arr[c.x][c.y]
-            if (cell.unit.notEmpty() || unit.interaction.cantInteract(c, unit) || unit.cellHasTeammate(cell) ||
+            if (cell.unit.notEmpty() || unit.cellHasTeammate(cell) ||
                     unit.interaction.cantStandOnCell(cell, unit) || unit.player.ignoresCell(cell))
                 continue
             candidates.push({x: c.x, y: c.y, enemy: Math.min(...enemies.map(e => tutorialHexDistance(c, e.coord))),
                 steps, screen: screenDistance(c)})
         }
-        if (candidates.length) {
-            const best = candidates.reduce((a, b) => (b.enemy - a.enemy || b.steps - a.steps || b.screen - a.screen) < 0 ? b : a)
+        const best = candidates.length &&
+            candidates.reduce((a, b) => (b.enemy - a.enemy || b.steps - a.steps || b.screen - a.screen) < 0 ? b : a)
+        if (best && best.enemy < Math.min(...enemies.map(e => tutorialHexDistance(unit.coord, e.coord)))) {
             target = {x: best.x, y: best.y, attack: false}
             detail = {attack: false, enemy: best.enemy, steps: best.steps, screen: best.screen, candidates: candidates.length}
         }
     }
+    return {target, detail}
+}
+function tutorialMoveHintTarget() {
+    const unit = gameEvent.selected
+    if (!gameSettings.tutorial || gameSettings.tutorial.id !== 'tutorial-0' || TutorialManager.switching ||
+            TutorialManager.clickHint || !TutorialManager.moveHint || whooseTurn !== TUTORIAL_HUMAN_SLOT ||
+            gameEvent.waitingMode || tutorialResultInterface.visible || !unit || !unit.isUnit || unit.killed ||
+            unit.playerColor !== TUTORIAL_HUMAN_SLOT || !(unit.moves > 0) || !unit.coord || !unit.interaction ||
+            !unit.interaction.way)
+        return null
+    const key = [unit.coord.x, unit.coord.y, unit.moves, actionManager.arr.length, gameRound, whooseTurn].join(',')
+    const memo = tutorialMoveHintTarget.memo
+    if (memo && memo.unit === unit && memo.key === key)
+        return memo.target
+    const {target, detail} = tutorialMoveHintPick(unit, unit.interaction.way)
     tutorialMoveHintTarget.memo = {unit, key, target}
     tutorialMoveHintTarget.detail = detail
     tutorialMoveHintTarget.computes = (tutorialMoveHintTarget.computes || 0) + 1
     return target
+}
+// TASK-1966: where tutorial 0's next click goes on red's turn: the selected unit's cell (tutorialMoveHintTarget), else (nothing,
+// a unit without moves or one without a useful cell selected) the cell of the red unit to click, {x, y, attack: false,
+// select: true}: one that has a useful cell or hit, next to a blue unit first, then the one that gets nearest to it. Null when
+// no red unit has one: the next-turn arrow's turn (drawTutorialHints). The units' searches are their own (no selection, border
+// or logic text changed), made only when a unit, the action count or the round changes.
+function tutorialHintTarget() {
+    const move = tutorialMoveHintTarget()
+    if (move)
+        return move
+    const red = players[TUTORIAL_HUMAN_SLOT].units.filter(u => !u.killed && u.coord && u.moves > 0)
+    const blue = players[TUTORIAL_AI_SLOT].units.filter(u => !u.killed && u.coord)
+    const at = u => [u.coord.x, u.coord.y, u.moves].join(':')
+    const key = [red.map(at), blue.map(at), actionManager.arr.length, gameRound].join('|')
+    if (tutorialHintTarget.memo && tutorialHintTarget.memo.key === key)
+        return tutorialHintTarget.memo.target
+    let best = null
+    for (const unit of red) {
+        const way = new Way()
+        SelectionOverlay.quietSearch(() => way.create(unit.coord, unit.moves, grid.arr, unit.playerColor, {createLine() {}}))
+        const {target, detail} = tutorialMoveHintPick(unit, way)
+        if (!target)
+            continue
+        const rank = [target.attack ? 0 : detail.enemy, target.attack ? 0 : detail.steps, unit.coord.x, unit.coord.y]
+        const i = best ? rank.findIndex((v, j) => v !== best.rank[j]) : 0
+        if (i >= 0 && (!best || rank[i] < best.rank[i]))
+            best = {rank, target: {x: unit.coord.x, y: unit.coord.y, attack: false, select: true}}
+    }
+    tutorialHintTarget.memo = {key, target: best && best.target}
+    return tutorialHintTarget.memo.target
 }
 function drawTutorialClickHint(ctx, unit, gap) {
     const units = players[TUTORIAL_HUMAN_SLOT].units.filter(u => !u.killed && u.coord)
@@ -1501,8 +1541,9 @@ function tipBulbClick(pos) {
     return !!TutorialTips.bulb && tipBulbButton.click(pos)
 }
 
-// TASK-1717: tutorial 0's move hint in the concept B style (no text, no darkening): on the cell tutorialMoveHintTarget picks
-// (the KOHb's own cell for an attack) a warm gold fill with a soft edge, a flat-topped hex outline (dark brown under gold, a
+// TASK-1717: tutorial 0's move hint in the concept B style (no text, no darkening): on the cell tutorialHintTarget picks
+// (the KOHb's own cell for an attack, a red unit's own cell when it is the one to click: target.select) a warm gold fill
+// with a soft edge, a flat-topped hex outline (dark brown under gold, a
 // thin cream inner line, a gold glow) and a gold arrow with a brown outline pointing down into the hex's top edge. The fill's
 // alpha and the outline's radius pulse and the arrow bobs once per CLICK_HINT.pulseMs on the hint's own clock (from its first
 // painted frame; reset when the hint goes). The fill, outline and arrow are sprites rebuilt only when the hex radius changes
@@ -1605,8 +1646,7 @@ function paintMoveHintHex(ctx, x, y, r, pulse) {
     ctx.drawImage(outline.canvas, x - outline.anchor.x * k, y - outline.anchor.y * k, outline.canvas.width * k, outline.canvas.height * k)
     return k
 }
-function drawTutorialMoveHint(ctx) {
-    const target = tutorialMoveHintTarget()
+function drawTutorialMoveHint(ctx, target) {
     if (!target) {
         drawTutorialMoveHint.clock = null
         return
@@ -1635,7 +1675,7 @@ function drawTutorialMoveHint(ctx) {
     ctx.drawImage(arrow.canvas, tip.x - arrow.anchor.x, tip.y - arrow.anchor.y)
     ctx.restore()
     const s = M.arrow.size * r
-    drawTutorialHints.move = {target: {x: target.x, y: target.y, attack: target.attack}, hex: {x, y, r},
+    drawTutorialHints.move = {target: {...target}, hex: {x, y, r},
         arrow: {tip, bounds: {x: tip.x - 0.55 * s, y: tip.y - 1.25 * s, width: 1.1 * s, height: 1.25 * s}},
         pulse, elapsed: clock.elapsed, fillAlpha: M.fill.alpha[0] + (M.fill.alpha[1] - M.fill.alpha[0]) * pulse,
         outlineR: k * outline.radius, builds: moveHintSprites.builds}

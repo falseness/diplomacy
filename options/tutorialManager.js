@@ -22,8 +22,8 @@ class TutorialManager {
         TutorialManager.clickHintUnit = null
         // TASK-1681: the click hint's clock (fade-in, dust, pulse) starts at its first painted frame.
         TutorialManager.clickHintClock = null
-        // TASK-1716: after the click hint, a selected red unit gets its move hint (tutorialMoveHintTarget) until red's
-        // first hit on a blue unit (InterationWithUnit.hitUnit); a start (the menu, Retry) brings it back, an undo does not.
+        // TASK-1716: after the click hint, tutorial 0 points at red's next click (render/draw.js tutorialHintTarget) for the
+        // whole game (TASK-1966: until then it ended at red's first hit).
         TutorialManager.moveHint = id === 'tutorial-0'
         // TASK-1721: a start (the menu, Retry, Next tutorial) is a new attempt: thinking clock, offer and tip reset.
         TutorialTips.reset(id)
