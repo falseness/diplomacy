@@ -144,7 +144,7 @@ class BarrackInterface {
                 },
                 button: {
                     text: {
-                        text: 'train',
+                        text: {unit: 'train', building: 'build'},
                         color: '#747474',
                         fontSize: 0.04 * WIDTH * 
                             heightWidthBestRatio
@@ -197,7 +197,7 @@ class BarrackInterface {
             let button = new Button(
                 new Rect(NaN, NaN, models.button.rect.width, models.button.rect.height, [models.button.rect.cornerRadius, models.button.rect.cornerRadius, models.button.rect.cornerRadius, models.button.rect.cornerRadius],
                     models.button.rect.stroke, models.button.rect.color),
-                new Text(0, 0, models.button.text.fontSize, models.button.text.text, models.button.text.color),
+                new Text(0, 0, models.button.text.fontSize, models.button.text.text[type], models.button.text.color),
                 prepareEvent, name
             )
             

@@ -87,7 +87,7 @@ class TownInterface extends BarrackInterface {
     
         for (let i in this.trainInterfaces[type]) {
             this.trainInterfaces[type][i].setCanTrain(canTrainNew)
-            this.trainInterfaces[type][i].setButtonText('train')
+            this.trainInterfaces[type][i].setButtonText('build')
         }
         if (!canTrainNew) {
             this.trainInterfaces[type][town.activeProduction].setCanTrain(true)
