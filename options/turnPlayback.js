@@ -90,6 +90,24 @@ const turnPlayback = {
     copyCoord(coord) {
         return {x: coord.x, y: coord.y}
     },
+    // The cells of the units that face left. mirrorX is display only (not in toJSON or stateHash), so a recording (TASK-1968)
+    // and a save slot (TASK-1969, index.html saveGame) keep these cells beside the board.
+    leftFacingCells() {
+        return players.flatMap(p => p.units.filter(unit => !unit.killed && unit.mirrorX).map(unit => this.copyCoord(unit.coord)))
+    },
+    // The units on these cells of the board just loaded face left. A save slot's list may be anything: what is no cell with
+    // a unit on it is skipped.
+    faceLeft(cells) {
+        if (!Array.isArray(cells))
+            return
+        for (const coord of cells) {
+            if (!Number.isInteger(coord?.x) || !Number.isInteger(coord.y) || isCoordNotOnMap(coord, grid.arr.length, grid.arr[0].length))
+                continue
+            const unit = grid.getCell(coord).unit
+            if (unit.notEmpty())
+                unit.mirrorX = true
+        }
+    },
     // Right before the player's turn-start processing (SimpleAiPlayer.prototype.nextTurn, wrapped below).
     beginTurn(player) {
         if (!this.isRecordingOn() || typeof players === 'undefined')
@@ -99,9 +117,9 @@ const turnPlayback = {
             return null
         // fog: the board's fog when the AI starts (the ended human's view; the AI's moves add their vision to it): rules
         // read it (a catapult's shot into fog, a placement next to fog), so a playback re-applies the steps with it.
-        // left: the cells of the units that face left (mirrorX: display only, not in the snapshot; TASK-1968).
+        // left: the cells of the units that face left (not in the snapshot).
         const recording = {player: index, round: gameRound, snapshot: JSON.stringify(getGameObject()), actions: [],
-            left: players.flatMap(p => p.units.filter(unit => !unit.killed && unit.mirrorX).map(unit => this.copyCoord(unit.coord))),
+            left: this.leftFacingCells(),
             endHash: null, fog: typeof isFogOfWar !== 'undefined' && isFogOfWar && grid.fogOfWar ?
                 grid.fogOfWar.map(column => Array.from(column)) : null}
         this.recordings[index] = recording
@@ -673,11 +691,7 @@ const turnPlaybackView = {
             unpacker.ownSnapshot = false
         }
         // TASK-1968: the units face as they did when the AI's turn started (before takeBoard compares the cells' images).
-        for (const coord of recording.left) {
-            const unit = grid.getCell(coord).unit
-            if (unit.notEmpty())
-                unit.mirrorX = true
-        }
+        turnPlayback.faceLeft(recording.left)
         // TASK-1625: the loaded board goes into the Grid shown (Grid.takeBoard: its caches carry over where the cells are the
         // same); the loaded Grid keeps the board shown before. At the first load that is the computed board: the loaded Grid
         // stands for it from then on (p.live.grid: saves, withLiveBoard) and the Grid shown is kept (p.shownGrid) to take it

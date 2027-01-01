@@ -394,6 +394,9 @@
                 localStorage.setItem(gameSlot + 'gameRound', _gameRound)
                 localStorage.setItem(gameSlot + 'isFogOfWar', isFogOfWar)
                 localStorage.setItem(gameSlot + 'gameSettings', JSON.stringify(gameSettings))
+                // TASK-1969: the way the units face is not in their JSON; the slot keeps it under its own key.
+                if (typeof turnPlayback !== 'undefined')
+                    localStorage.setItem(gameSlot + 'unitsLeft', JSON.stringify(turnPlayback.leftFacingCells()))
 
                 let player_history = localStorage.getItem(gameSlot + 'Player:' + _whooseTurn)
                 if (player_history == null)
@@ -443,10 +446,16 @@
             let _gameRound = localStorage.getItem(gameSlot + 'gameRound')
             let _isFogOfWar = localStorage.getItem(gameSlot + 'isFogOfWar')
             let _gameSettings = localStorage.getItem(gameSlot + 'gameSettings')
-
+            let _unitsLeft = localStorage.getItem(gameSlot + 'unitsLeft')
 
             unpacker.unpackAll(_grid, _players, _external, _externalProduction,
                 _nature, _goldmines, _timer, _whooseTurn, _gameRound, _isFogOfWar, _gameSettings)
+            // TASK-1969: an older save has no such key, and a key that cannot be read is skipped: the units face right.
+            try {
+                if (_unitsLeft !== null && typeof turnPlayback !== 'undefined')
+                    turnPlayback.faceLeft(JSON.parse(_unitsLeft))
+            }
+            catch {}
 
             gameEvent.hideAll()
                 //console.log("loaded")
