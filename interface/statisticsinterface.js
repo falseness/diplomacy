@@ -425,6 +425,10 @@ class StatisticsInterface {
         this.height = this.maxHeight + this.pauseRowHeight + this.forfeitRowHeight
         this.background.height = this.height
     }
+    // A column's title: a co-op game's demon slot is no player (TASK-1867).
+    static playerTitle(index) {
+        return gameSettings.coop && index === gameSettings.coop.demonSlot ? 'Demons' : 'Player ' + index
+    }
     updatePlayersInfo() {
         let w = this.playerInfoWidth
         let h = this.playerInfoHeight
@@ -472,7 +476,7 @@ class StatisticsInterface {
             this.playersInfo.push({
                 rect: new Rect(x, y, this.playerInfoWidth, this.playerInfoHeight),
                 textPlayer: new Text(x + w / 2, y + textMargin, 
-                    h * 0.2, 'Player ' + i, players[i].hexColor),
+                    h * 0.2, StatisticsInterface.playerTitle(i), players[i].hexColor),
                 text: new Text(x + textIndent, y + textMargin * 2.5, 
                     h * 0.15, text, textColor, 'left')
             })
