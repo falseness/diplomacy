@@ -7216,7 +7216,8 @@ class Grid extends SpritesGroup {
         ctx.restore()
         // TASK-1733 (Grid.zoomLiveUnits): a previous picture without the units (the underlay, a partial level over it: a held
         // square's, a zoom frame's bare one) gets them live over it, so they do not fade out and in again; one from a level
-        // (another scale's units, blended with the frame's) the unit bodies over it, as the frame draws them.
+        // (another scale's units, blended with the frame's) the unit bodies and the buildings' bars over it, as the frame draws
+        // them.
         // (the camera at rest: sprites queued as the settled frame's, hold false)
         if (bare?.length)
             this.drawZoomLiveUnits(ctx, bare, false, false)
@@ -7495,7 +7496,8 @@ class Grid extends SpritesGroup {
         // units, bars and productions live, clipped to them; where the cells are small on screen (a hexagon's radius below
         // ZOOM_BODY_RADIUS CSS pixels) those drawn from a magnified picture (a coarser level, the raster past 1x: its small
         // units blurred past telling, at the same place and size) their unit bodies, drawn sharp over the blurred ones (the
-        // bars and productions are there, blurred; the body goes over them as Unit.draw orders them).
+        // bars and productions are there, blurred; the body goes over them as Unit.draw orders them, and
+        // the buildings' bars over the bodies: TASK-1981).
         if (Grid.zoomLiveUnits) {
             const live = [], bodies = []
             const small = level * basis.r < ZOOM_BODY_RADIUS * (typeof window !== 'undefined' && window.devicePixelRatio || 1)
@@ -7793,9 +7795,10 @@ class Grid extends SpritesGroup {
     // none draws there.
     // texts false: the cell texts not drawn (a zoom frame draws them all: drawZoomTexts), only cleared as drawn. hold: no
     // sprite of a bar or text queued for a miss (SpriteCache.holdBuilds: a zoom frame's scale is not drawn again; a frame at
-    // rest's is: its sprites built, drawn pixel-snapped as the settled frame draws them). bodies: the unit bodies only (no
-    // bars, productions or texts), not clipped (a body drawn again over its own sharp picture past the squares: the same
-    // pixels; a canvas-wide clip mask cost more than the bodies).
+    // rest's is: its sprites built, drawn pixel-snapped as the settled frame draws them). bodies: the unit bodies and over
+    // them the buildings' bars (TASK-1981: drawBarsOverBodies) only (no units' bars, productions or texts), not clipped (a
+    // body drawn again over its own sharp picture past the squares: the same pixels; a canvas-wide clip mask cost more than
+    // the bodies).
     drawZoomLiveUnits(ctx, live, texts = true, hold = true, bodies = false) {
         const t = ctx.getTransform(), h = this.arr[0].length, out = this.unitCellScratch ||= [], ranges = [], seen = new Set()
         const reaches = Grid.unitCellReach ? this.unitCellReaches : null, kept = this.unitCellVals
@@ -7837,6 +7840,8 @@ class Grid extends SpritesGroup {
             this.drawStillUnits(ctx, cells)
             if (!bodies)
                 this.drawEntityOverlays(ctx, cells)
+            else if (!this.lod)
+                this.drawBarsOverBodies(ctx, cells)
             const shown = this.sectorCellTexts(ranges, live.map(r => ({left: (r.x - t.e) / t.a, right: (r.x + r.w - t.e) / t.a,
                 top: (r.y - t.f) / t.d, bottom: (r.y + r.h - t.f) / t.d})), UNIT_TEXT_PAD / t.a)
             if (texts && shown.length && !this.lod)
@@ -7849,6 +7854,25 @@ class Grid extends SpritesGroup {
         }
         this.levelWork.zoomLiveSquares += live.length
         this.levelWork.zoomLiveCells += cells.length
+    }
+    // TASK-1981: the buildings' bars over the unit bodies just drawn again on cells (board indices, ascending), once each and
+    // under the conditions of drawEntityOverlays: those of the cells, and those of the two cells up beside a unit's, whose
+    // wide bar (a town's ten one-HP boxes) its body reaches though their own drawing may reach no square.
+    drawBarsOverBodies(ctx, cells) {
+        const h = this.arr[0].length, reached = new Set(cells)
+        this.forEachDrawnCell(ctx, cells, (cell, i, j) => {
+            if (isFogOfWar && !this.fogOfWar[i][j] || !this.getStillUnit(cell))
+                return
+            const up = j - 1 + (i & 1)
+            for (const x of [i - 1, i + 1])
+                if (this.arr[x]?.[up])
+                    reached.add(x * h + up)
+        })
+        this.forEachDrawnCell(ctx, [...reached].sort((p, q) => p - q), (cell, i, j) => {
+            const building = cell.building
+            if (!(isFogOfWar && !this.fogOfWar[i][j]) && !this.observedBuilding(cell) && building.hasBar && !this.healBarHidden(building))
+                building.drawBars(ctx)
+        })
     }
     // TASK-1733 (Grid.zoomLiveUnits): the production turns texts (a town's unit production, a portal's next demon:
     // productionPreviewText) reaching the squares only (textOnSquares; 'u,v' at the camera's level t.a: a zoom frame's not
