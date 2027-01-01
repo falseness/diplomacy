@@ -1364,8 +1364,9 @@ const gpuRenderer = {
     // device pixel, sampled on 4 sub-scanlines a pixel with each one's exact x cover (Skia's supersampled path scan), else as
     // a hairline whose alpha is its width (Skia draws such thin AA strokes so); the stroke composited over the fill. The bar
     // shows the pixels Canvas 2D draws it with at any scale and sub-pixel phase (but in the round corners), with no texture and
-    // no record made again when the camera moves. The '+' of a pending box is four more
-    // boxes without a stroke, after all the others (HealthBar.markBoxes). false: not such a bar (rounded corners, other lines, an alpha): baked (bakeShape).
+    // no record made again when the camera moves. The '+' of a pending box is four more boxes without a stroke (its dark rim, then
+    // its green: HealthBar.markBoxes), after all the bar's boxes. false: not such a bar (rounded corners, other lines, an alpha):
+    // baked (bakeShape).
     barOp(rec, owner, t) {
         const real = rec.real, rects = owner && owner.rects
         if (!Array.isArray(rects) || !rects.length || real.globalAlpha !== 1 || real.lineJoin !== 'round' || real.lineCap !== 'round') return false

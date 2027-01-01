@@ -225,7 +225,7 @@ class HealFx {
         effect.oldBar = null
         if (unit.hpBar && typeof HealthBar !== 'undefined') {
             effect.oldBar = new HealthBar(unit.hpBar.pos, unit.maxHP)
-            // TASK-1491: the heal fills exactly the pink (pending) pips the bar showed before it.
+            // TASK-1491: the heal fills exactly the pending pips the bar showed before it.
             effect.oldBar.repaintRects(effect.from, event.amount)
         }
         this.effects = this.effects.filter(e => e.entity !== unit)
