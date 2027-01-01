@@ -226,7 +226,13 @@ const atmosphericLighting = {
                 ['tan-08', 41.01, 34.0, 41.88, 35.0],
                 ['tan-09', 40.65, 34.33, 41.49, 34.67]
             ]
-        }
+        },
+        // TASK-2008: a flooded cell in view is a sea tile (seaPictures 'sea/sea-NN@..x', its numbers as a texture's above) over its
+        // whole hexagon: radius x the hex radius, a hair past its edges, so no joint or seam shows between two sea cells. Over it
+        // lies its blend (seaBlend): colors[depth], the lighter water's (at depth 0 the shore's), strongest (alpha) at the sides
+        // floodLook() names (lighter) and gone reach hex radii from them; its raster has scale pixels a hex radius.
+        sea: {cx: 44, cy: 40, rx: 41.28, hy: 35.75, radius: 1.012,
+            blend: {colors: [[14, 122, 156], [3, 50, 88], [2, 38, 72]], alpha: 0.8, from: -0.1, reach: 0.95, scale: 106}}
     },
     tileVariants: null,
     tileVariantBuilds: 0,
@@ -1656,7 +1662,11 @@ const atmosphericLighting = {
     // TASK-1673: the texture level a hex drawn px device pixels wide is drawn from: the smallest whose hex width (2 rx x
     // level) times TILE.cells.fit is at least the drawn one, else the largest.
     cellLevel(index, px) {
-        const C = this.TILE.cells, w = 2 * C.textures[index][3]
+        return this.textureLevel(this.TILE.cells.textures[index][3], px)
+    },
+    // cellLevel for a texture of corner radius rx (1x pixels).
+    textureLevel(rx, px) {
+        const C = this.TILE.cells, w = 2 * rx
         for (const level of C.levels)
             if (w * level * C.fit >= px) return level
         return C.levels[C.levels.length - 1]
@@ -1668,7 +1678,12 @@ const atmosphericLighting = {
     // device pixels samples the concept's pixels as they are. The texture's outside (edge-extended) fills the thin ring
     // between its cut and the tile's edge; the grout covers the joints as before.
     cellVariant(index, level) {
-        const [name, tcx, tcy, rx, hy] = this.TILE.cells.textures[index], image = this.cellImages[name + '@' + level + 'x']
+        const [name, ...shape] = this.TILE.cells.textures[index]
+        return Object.assign(this.textureTile(this.cellImages[name + '@' + level + 'x'], shape, level, this.tileRadius()), {cell: name})
+    },
+    // cellVariant's raster of any picture of a hexagon: shape [hex centre x, y, corner radius rx, apothem hy] (1x pixels), cut to
+    // the hexagon of radius (board units).
+    textureTile(image, [tcx, tcy, rx, hy], level, radius) {
         const r = basis.r, scale = rx * level / r, size = Math.ceil(2 * r * scale) + 4
         const tx = tcx * level, ty = tcy * level, cx = Math.floor(size / 2) + tx - Math.floor(tx), cy = size / 2
         const stretch = rx * Math.sqrt(3) / 2 / hy
@@ -1677,11 +1692,69 @@ const atmosphericLighting = {
         const g = surface.getContext('2d')
         g.setTransform(scale, 0, 0, scale, cx, cy)
         g.beginPath()
-        this.hexagonPath(g, 0, 0, this.tileRadius())
+        this.hexagonPath(g, 0, 0, radius)
         g.clip()
         g.setTransform(1, 0, 0, stretch, cx - tx, cy - ty * stretch)
         g.drawImage(image, 0, 0)
-        return Object.assign(surface, {rasterScale: scale, cx, cy, cell: name, level})
+        return Object.assign(surface, {rasterScale: scale, cx, cy, level})
+    },
+    // TASK-2008: whether cell is drawn as the sea (drawTile; Grid draws no icon on it then): flooded, its own state shown (not
+    // one an online observation holds), on the board in play, the sea's pictures loaded.
+    seaShown(board, cell) {
+        return typeof Sea !== 'undefined' && cell.building instanceof Sea && otherSettings.atmosphericVisuals &&
+            typeof seaPictures !== 'undefined' && seaPictures.ready() && board === grid &&
+            !board.observedBuilding(cell) && !board.observedHexagon(cell)
+    },
+    // floodLook() for the cells of one pass: asked at its first sea cell (Grid.drawHexagons clears it), so a dry board never asks.
+    seaLook: null,
+    seaTiles: null,
+    drawSeaTile(ctx, hexagon) {
+        const S = this.TILE.sea, {x, y} = hexagon.coord, r = basis.r
+        const {depth, lighter} = (this.seaLook ||= floodLook()).cells[x][y]
+        // The picture by the cell's place (3 x 3 of them, seamless): axial coordinates, as in floodLook.
+        const index = depth * 9 + x % 3 * 3 + ((y - (x >> 1)) % 3 + 3) % 3
+        const t = ctx.getTransform(), level = this.textureLevel(S.rx, 2 * r * Math.hypot(t.a, t.b))
+        if (this.seaTiles?.radius !== r) this.seaTiles = Object.assign(new Map(), {radius: r})
+        const kept = (key, make) => {
+            let tile = this.seaTiles.get(key)
+            if (!tile) this.seaTiles.set(key, tile = make())
+            return tile
+        }
+        const c = hexagon.calcPos()
+        const draw = tile => {
+            const k = 1 / tile.rasterScale
+            this.drawCropped(ctx, tile, c.x - tile.cx * k, c.y - tile.cy * k, tile.width * k,
+                this.cropOverlays && this.tileBox(tile.width, tile.rasterScale, tile.cx, tile.cy, S.radius * r))
+        }
+        draw(kept(index + '@' + level, () => this.textureTile(seaPictures.images[`sea/sea-${String(index).padStart(2, '0')}@${level}x`],
+            [S.cx, S.cy, S.rx, S.hy], level, S.radius * r)))
+        if (lighter) draw(kept(`blend ${depth} ${lighter}`, () => this.seaBlend(depth, lighter)))
+    },
+    // The blend of a sea cell of depth towards its sides lighter (bits), over the sea tile's hexagon.
+    seaBlend(depth, lighter) {
+        const {radius, blend: B} = this.TILE.sea, s = B.scale, size = 2 * Math.ceil(radius * s) + 4, half = size / 2
+        const surface = document.createElement('canvas')
+        surface.width = surface.height = size
+        const g = surface.getContext('2d'), image = g.createImageData(size, size), sides = []
+        for (let k = 0; k < 6; ++k)
+            if (lighter >> k & 1) sides.push([Math.cos((k + 0.5) * Math.PI / 3), Math.sin((k + 0.5) * Math.PI / 3)])
+        for (let j = 0, p = 0; j < size; ++j)
+            for (let i = 0; i < size; ++i, p += 4) {
+                let keep = 1
+                for (const [nx, ny] of sides) {
+                    const d = Math.sqrt(3) / 2 - ((i + 0.5 - half) * nx + (j + 0.5 - half) * ny) / s
+                    const v = Math.min(1, Math.max(0, (d - B.from) / (B.reach - B.from)))
+                    keep *= v * v * (3 - 2 * v)
+                }
+                image.data.set(B.colors[depth], p)
+                image.data[p + 3] = 255 * B.alpha * (1 - keep)
+            }
+        g.putImageData(image, 0, 0)
+        g.globalCompositeOperation = 'destination-in'
+        g.beginPath()
+        this.hexagonPath(g, half, half, radius * s)
+        g.fill()
+        return Object.assign(surface, {rasterScale: s / basis.r, cx: half, cy: half})
     },
     // TASK-1669: a variant's build shared by whoever asks for it (one generator per kind, radius and index): a variant built
     // in pieces (the menu's prebuild) and asked for at once meanwhile (a game's first frame) is finished, not started again.
@@ -2267,6 +2340,9 @@ const atmosphericLighting = {
         return Math.min(1, Math.max(0, (far.from - px) / (far.from - far.to)))
     },
     drawTile(ctx, hexagon) {
+        // TASK-2008: a flooded cell: the sea, its whole hexagon at every zoom (no joint, no far shrink).
+        const cell = typeof grid !== 'undefined' && hexagon.coord && grid?.arr[hexagon.coord.x]?.[hexagon.coord.y]
+        if (cell && cell.hexagon === hexagon && this.seaShown(grid, cell)) return this.drawSeaTile(ctx, hexagon)
         const c = hexagon.calcPos(), shrink = 1 - this.TILE.trim.far.shrink * this.farJoint(ctx)
         if (hexagon.playerColor === 0) {
             // TASK-1673: the concept texture's level by the hex's drawn size (cellLevel), drawn about its hex centre.
@@ -2349,8 +2425,9 @@ const atmosphericLighting = {
     // tileRadius hexagon at its centre, so every pixel outside is transparent), 2 pixels of margin: what tileDetail reads and
     // the owned tiles' detail and colour cover (their pixels outside it are transparent too).
     // TASK-1673: a raster of another scale (s) or hex centre (cx, cy: a concept cell's, cellVariant) too.
-    tileBox(size, s = this.TILE.rasterScale, cx = size / 2, cy = size / 2) {
-        const rx = this.tileRadius() * s, ry = rx * Math.sqrt(3) / 2
+    // TASK-2008: or of another hexagon (radius: a sea tile's).
+    tileBox(size, s = this.TILE.rasterScale, cx = size / 2, cy = size / 2, radius = this.tileRadius()) {
+        const rx = radius * s, ry = rx * Math.sqrt(3) / 2
         const x = Math.max(0, Math.floor(cx - rx) - 2), y = Math.max(0, Math.floor(cy - ry) - 2)
         return {x, y, w: Math.min(size, Math.ceil(cx + rx) + 2) - x, h: Math.min(size, Math.ceil(cy + ry) + 2) - y}
     },

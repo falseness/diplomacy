@@ -59,7 +59,8 @@ const FLOOD_BUBBLES = [['bubbles-0', 93, 62], ['bubbles-1', 73, 58], ['bubbles-2
     .map(([name, width, height]) => [name, width / 200, height / 200])
 
 // The answer for the whole board: cells[x][y] is null where the flood shows nothing, else
-//   a sea cell: {depth, stroke}: depth 0 beside land, 1 two or three steps from it, 2 further out; stroke null or
+//   a sea cell: {depth, lighter, stroke}: depth 0 beside land, 1 two or three steps from it, 2 further out; lighter: bit k set
+//     when over side k is land (depth 0) or a shallower sea cell, towards which the water gets lighter; stroke null or
 //     {name, x, y, width, height}: a picture of sea-art, its centre from the cell's centre and its size in hex radii;
 //   a land cell that goes under at this round's end: {waves}: for each side k the picture of surf on it, or null where the
 //     land goes on. 'surf-...' faces the sea, 'edge-...' the map's end; drawn turned by (k - 3) * 60 degrees.
@@ -115,10 +116,16 @@ function makeFloodLook(kinds, columns, rows) {
             }
         front = next
     }
+    const depthOf = i => steps[i] === 1 ? 0 : steps[i] && steps[i] <= 3 ? 1 : 2 // (no step: no land is left)
     kinds.forEach((kind, i) => {
         if (kind !== FLOOD_SEA) return
-        const step = steps[i] || Infinity // no land is left
-        show(i, {depth: step === 1 ? 0 : step <= 3 ? 1 : 2, stroke: step === 1 ? null : floodStroke(...axial(i), kindAt)})
+        const depth = depthOf(i)
+        let lighter = 0
+        for (let k = 0; k < 6; ++k) {
+            const j = beside(i, k)
+            if (kinds[j] === FLOOD_LAND || kinds[j] === FLOOD_SEA && depthOf(j) < depth) lighter |= 1 << k
+        }
+        show(i, {depth, lighter, stroke: depth === 0 ? null : floodStroke(...axial(i), kindAt)})
     })
 
     const going = []

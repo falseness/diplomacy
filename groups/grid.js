@@ -644,6 +644,9 @@ class Grid extends SpritesGroup {
     // tiles (TASK-1316, LIT_LAYER_PARTS).
     drawHexagons(ctx, part) {
         const atmosphericTransform = otherSettings.atmosphericVisuals ? ctx.getTransform() : undefined
+        // TASK-2008: the sea's tiles of this pass follow the board now (atmosphericLighting.drawSeaTile).
+        if (atmosphericTransform)
+            atmosphericLighting.seaLook = null
         // TASK-1563: a sector recording (SectorRecorder) is told the cell each tile is drawn for.
         const mark = ctx.sectorCell
         let hexagons = [], tiles = [], cells = mark ? [] : null
@@ -888,7 +891,7 @@ class Grid extends SpritesGroup {
         }
         const cell = this.arr[i][j]
         if (!this.observedBuilding(cell)) {
-            if (buildings && this.spriteInPatchCells(cell.building)) cell.building.draw(ctx)
+            if (buildings && this.spriteInPatchCells(cell.building) && !this.iconlessSea(ctx, cell)) cell.building.draw(ctx)
             if (units && cell.building.hasBar && !this.lod && !this.healBarHidden(cell.building)) bars.push(cell.building)
             if (units && !this.lod) this.drawProductionSilhouette(ctx, cell.building)
         }
@@ -928,6 +931,12 @@ class Grid extends SpritesGroup {
             building.unitProduction.draw(ctx)
         else if (building.isDemonPortal)
             building.drawNextProduction(ctx)
+    }
+    // TASK-2008: a sea cell in view whose ground is drawn as the sea (atmosphericLighting.drawTile) has no icon. The GPU renderer's
+    // ground is still the old one (TASK-2015), so its recorded cells keep it.
+    iconlessSea(ctx, cell) {
+        return cell.building instanceof Sea && atmosphericLighting.seaShown(this, cell) &&
+            !(typeof gpuRenderer !== 'undefined' && gpuRenderer.recorder?.context === ctx)
     }
     isCacheableBuilding(building) {
         return building.notEmpty() && !building.isInvisible && !building.isBuildingProduction() &&
@@ -990,7 +999,7 @@ class Grid extends SpritesGroup {
                     continue
                 }
                 const cell = this.arr[i][j]
-                if (this.isCacheableBuilding(cell.building) && this.spriteInPatchCells(cell.building))
+                if (this.isCacheableBuilding(cell.building) && this.spriteInPatchCells(cell.building) && !this.iconlessSea(ctx, cell))
                     this.drawEntityBody(ctx, cell.building)
                 // Atmospheric units are drawn after the light map (drawStillUnits).
                 if (this.getStillUnit(cell) && !otherSettings.atmosphericVisuals)
