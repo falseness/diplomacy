@@ -96,6 +96,13 @@ class NextTurnPauseInterface {
             return
 
         this.background.draw(ctx)
+        // TASK-1868: online the turn clock (the server's, TASK-807) runs behind this screen, so its time is redrawn
+        // every frame as Timer.draw does and equals the in-game timer when the screen closes. Offline and hot-seat
+        // the clock is stopped while the screen is shown, so their text stays the one set when it opened.
+        if (typeof gameSettings !== 'undefined' && gameSettings.isOnline) {
+            this.timeInfo.textString = timer.timerText
+            this.timeInfo.trim()
+        }
         this.timeInfo.draw(ctx)
         
         if (!isFogOfWar)
