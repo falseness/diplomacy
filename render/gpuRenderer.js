@@ -184,6 +184,9 @@ const gpuRenderer = {
                 if (this.back.style.height !== this.canvas.style.height) this.back.style.height = this.canvas.style.height
             }
         }
+        // TASK-1950: the board behind the pre-turn screen, read while the WebGL picture is still there (this task).
+        if (this.groundOn() && nextTurnPauseInterface.visible)
+            nextTurnPauseInterface.captureBoard(this.back ? [this.back, this.canvas] : [this.canvas])
         this.backUsed = false
         this.frames++
         return true

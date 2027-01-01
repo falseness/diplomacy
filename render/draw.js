@@ -2041,6 +2041,9 @@ class InterfaceLayer {
 const interfaceLayer = new InterfaceLayer()
 
 function drawInterface() {
+    // TASK-1950: the board behind the pre-turn screen; with the ground on the GPU gpuRenderer.render hands it over.
+    if (nextTurnPauseInterface.visible && !(typeof gpuRenderer !== 'undefined' && gpuRenderer.groundOn()))
+        nextTurnPauseInterface.captureBoard([interfaceCtx.canvas])
     interfaceLayer.draw(interfaceCtx, drawInterfaceTo)
     interfaceCtx.save()
     interfaceCtx.setTransform(1, 0, 0, 1, 0, 0)

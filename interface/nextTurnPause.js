@@ -22,11 +22,16 @@ function mutedColor(hex, brightness, saturation) {
 }
 // The screen between two turns (TASK-1948, concept E6): a muted parchment sheet with a ribbon in the seat's colour, a
 // stats row (round, gold formula, time), the round's turn order (TASK-1949) and a gold 'Start turn' button, its only bright
-// element. A click anywhere (or Enter) starts the turn.
+// element. A click anywhere (or Enter) starts the turn. Under it lies the board, blurred and dark (TASK-1950), which also hides
+// the next seat's units and towns from the others at a hot seat.
 class NextTurnPauseInterface {
     static INK = '#5a3e16'
     static BUTTON_INK = '#3a1f04'
+    static BACKDROP_MS = 1000       // the board's picture is taken again this often (late images, other seats' moves)
     #visible = false
+    // The blurred board, a pixel per hub unit, and when it was taken (null: not since the screen opened).
+    #backdrop = null
+    #takenAt = null
     constructor() {
         this.goldFormula = null
         this.seat = {index: 0, color: '#000000'}
@@ -74,6 +79,7 @@ class NextTurnPauseInterface {
     }
     set visible(boolean) {
         this.#visible = boolean
+        this.#takenAt = null    // never the board another seat saw
         if (boolean) {
             this.seat = {index: whooseTurn, color: players[whooseTurn].hexColor}
             this.timeInfo.textString = timer.timerText
@@ -104,6 +110,66 @@ class NextTurnPauseInterface {
         ctx.textAlign = align
         ctx.textBaseline = 'middle'
         ctx.fillText(text, x, y)
+    }
+    // Takes the board's picture from the canvases that show it, bottom first: called by the frame once they are drawn and
+    // before the interface covers them. Blurred by hand: ctx.filter is missing in Safari.
+    captureBoard(layers) {
+        const now = performance.now(), W = Math.ceil(WIDTH / this.unit), H = Math.ceil(HEIGHT / this.unit)
+        const old = this.#backdrop
+        if (this.#takenAt !== null && now - this.#takenAt < NextTurnPauseInterface.BACKDROP_MS && old.width === W && old.height === H)
+            return
+        const scaled = (width, height, sources) => {
+            const picture = document.createElement('canvas'), g = picture.getContext('2d')
+            picture.width = width
+            picture.height = height
+            g.imageSmoothingQuality = 'medium'
+            for (const source of sources)
+                g.drawImage(source, 0, 0, width, height)
+            return picture
+        }
+        // Shrunk in steps, so that every pixel of the board counts.
+        let board = scaled(4 * W, 4 * H, layers)
+        for (const k of [2, 1])
+            board = scaled(k * W, k * H, [board])
+        for (const [dx, dy] of [[1, 0], [0, 1]])
+            board = this.blurred(board, dx, dy)
+        const g = board.getContext('2d')
+        g.globalCompositeOperation = 'saturation'
+        g.fillStyle = 'rgba(128, 128, 128, 0.3)'
+        g.fillRect(0, 0, W, H)
+        g.globalCompositeOperation = 'source-over'
+        const vignette = g.createRadialGradient(W / 2, H / 2, 0.1 * Math.min(W, H), W / 2, H / 2, 0.75 * Math.max(W, H))
+        vignette.addColorStop(0, 'rgba(10, 14, 32, 0.55)')
+        vignette.addColorStop(1, 'rgba(4, 6, 16, 0.92)')
+        g.fillStyle = vignette
+        g.fillRect(0, 0, W, H)
+        this.#backdrop = board
+        this.#takenAt = now
+    }
+    // picture blurred along (dx, dy) by a Gaussian of 2.2 pixels: the weighted mean of its shifted copies, each copy drawn with
+    // its share of the weights so far.
+    blurred(picture, dx, dy) {
+        const result = document.createElement('canvas'), g = result.getContext('2d')
+        result.width = picture.width
+        result.height = picture.height
+        let sum = 0
+        for (const shift of [0, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5]) {
+            const weight = Math.exp(-shift * shift / (2 * 2.2 ** 2))
+            sum += weight
+            g.globalAlpha = weight / sum
+            g.drawImage(picture, shift * dx, shift * dy)
+        }
+        g.globalAlpha = 1
+        return result
+    }
+    drawBackdrop(ctx) {
+        ctx.save()
+        // Opaque: the HUD drawn before lies under it; dark until the board's picture is there.
+        ctx.fillStyle = '#080b1a'
+        ctx.fillRect(0, 0, WIDTH, HEIGHT)
+        if (this.#takenAt !== null)
+            ctx.drawImage(this.#backdrop, 0, 0, WIDTH, HEIGHT)
+        ctx.restore()
     }
     drawSheet(ctx) {
         const {x, y, width, height} = this.sheet, u = this.unit
@@ -239,9 +305,20 @@ class NextTurnPauseInterface {
         drawGoldFormula(ctx, this.goldFormula, x + 1.2 * f, y, f, Infinity)
         ctx.restore()
     }
-    // The stats centred on the sheet: round, gold (hidden under fog) and time.
+    // The stats centred on the sheet: round, gold (hidden under fog) and time; smaller when they are wider than the sheet.
     drawStats(ctx) {
-        const u = this.unit, y = this.statsY, f = 2.6 * u, font = this.font(f), ink = NextTurnPauseInterface.INK
+        ctx.save()
+        const room = this.sheet.width - 6 * this.unit, full = this.statsItems(ctx, this.unit)
+        const {items, gap, width} = full.width > room ? this.statsItems(ctx, this.unit * room / full.width) : full
+        let x = (WIDTH - width) / 2
+        for (const item of items) {
+            item.draw(x)
+            x += item.width + gap
+        }
+        ctx.restore()
+    }
+    statsItems(ctx, u) {
+        const y = this.statsY, f = 2.6 * u, font = this.font(f), ink = NextTurnPauseInterface.INK, gap = 5 * u
         const labelled = (icon, text) => {
             ctx.font = font
             return {width: 2.8 * u + ctx.measureText(text).width, draw: x => {
@@ -249,17 +326,10 @@ class NextTurnPauseInterface {
                 this.drawText(ctx, text, x + 2.8 * u, y + 0.1 * u, font, ink)
             }}
         }
-        ctx.save()
         const items = [labelled(this.drawRoundIcon, this.roundText), labelled(this.drawHourglass, this.timeInfo.textString)]
         if (!isFogOfWar && this.goldFormula)
             items.splice(1, 0, {width: 1.2 * f + goldFormulaWidth(ctx, this.goldFormula, f), draw: x => this.drawGold(ctx, x, y, f)})
-        const gap = 5 * u
-        let x = (WIDTH - items.reduce((sum, item) => sum + item.width, gap * (items.length - 1))) / 2
-        for (const item of items) {
-            item.draw(x)
-            x += item.width + gap
-        }
-        ctx.restore()
+        return {items, gap, width: items.reduce((sum, item) => sum + item.width, gap * (items.length - 1))}
     }
     // The round's turn order: seats of a group play one after another, left to right; the groups play in parallel.
     drawOrder(ctx) {
@@ -404,11 +474,7 @@ class NextTurnPauseInterface {
             return
 
         this.layout()
-        ctx.save()
-        ctx.globalAlpha = 0.4
-        ctx.fillStyle = this.seat.color
-        ctx.fillRect(0, 0, WIDTH, HEIGHT)
-        ctx.restore()
+        this.drawBackdrop(ctx)
         // TASK-1868: online the turn clock (the server's, TASK-807) runs behind this screen, so its time is redrawn
         // every frame as Timer.draw does and equals the in-game timer when the screen closes. Offline and hot-seat
         // the clock is stopped while the screen is shown, so their text stays the one set when it opened.

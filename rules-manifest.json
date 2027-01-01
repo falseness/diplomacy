@@ -1,7 +1,7 @@
 {
   "format": 1,
   "algorithm": "sha256(path NUL bytes NUL ...)",
-  "rulesVersion": "31099c819aec74993becdda8143965c74cfdab59a1f3125691379cf664fe369a",
+  "rulesVersion": "2df1cb380fd1317857354bc15c3493c319c7a0e90a0148c6f83421eb4090b9db",
   "scripts": [
     {
       "path": "options/assert.js",
@@ -150,8 +150,8 @@
     },
     {
       "path": "render/draw.js",
-      "sha256": "4380435916d23c59b712669a3a95fb74056da10fb4c6b67117b65738b4db08be",
-      "bytes": 113737
+      "sha256": "110d0f8302d8007be9d23590edd958cd6908ca4726d0821c7a4bb37af989754b",
+      "bytes": 114028
     },
     {
       "path": "interface/entityinterface.js",
@@ -175,8 +175,8 @@
     },
     {
       "path": "interface/nextTurnPause.js",
-      "sha256": "04301aad9938ba75d96741f5cceb71e8e2192a8af9b32a2882d7984ccab7aa9e",
-      "bytes": 19220
+      "sha256": "0624bf1a36148b5c603640dca0a169982d3ec4a3224c745b42fddb17c659d31d",
+      "bytes": 22736
     },
     {
       "path": "sprites/sprite.js",
