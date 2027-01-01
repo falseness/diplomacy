@@ -623,13 +623,11 @@ class HealFx {
         for (const bar of bars) {
             if (!bar)
                 continue
-            for (const r of bar.rects) {
-                const w = r.strokeWidth || 0
-                x0 = Math.min(x0, r.x - w)
-                y0 = Math.min(y0, r.y - w)
-                x1 = Math.max(x1, r.x + r.width + w)
-                y1 = Math.max(y1, r.y + r.height + w)
-            }
+            const b = HealthBar.reach(bar.rects)
+            x0 = Math.min(x0, b.x0)
+            y0 = Math.min(y0, b.y0)
+            x1 = Math.max(x1, b.x1)
+            y1 = Math.max(y1, b.y1)
         }
         const key = [pose, t.a, t.d, t.e - Math.floor(t.e), t.f - Math.floor(t.f), u.hp, u.maxHP,
             pose === 'after' ? u.hpBar?.paintedPending : e.amount, u.moves, moves,

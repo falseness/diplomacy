@@ -31,7 +31,7 @@ class Entity extends Sprite {
         if (this.hasBar)
             this.hpBar.repaintRects(this.hp, this.hpIncrease)
     }
-    // TASK-1491: the bar shows hpIncrease (pink), which changes without updateHPBar (a hit sets wasHitted, a unit
+    // TASK-1491: the bar shows hpIncrease (pending boxes), which changes without updateHPBar (a hit sets wasHitted, a unit
     // moves on or off a suburb, a suburb changes owner, undo, load, online diffs). Repaints the bar only when
     // (hp, hpIncrease) differs from what it last painted; called by every site that draws the hp bar.
     syncHPBar() {

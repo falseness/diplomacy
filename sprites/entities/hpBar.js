@@ -85,21 +85,21 @@ class Bar {
 }
 // Health is decomposed independently into remaining and missing big (HealthBar.BIG HP, drawn at 2x size) and
 // one-HP boxes. Movement continues to use Bar above, with its original geometry and colors.
-// TASK-1491: the hp the entity heals at its owner's next turn start (Entity.hpIncrease, the 'pending' argument) is
+// TASK-1491: the hp the entity heals at its owner's next turn start (Entity.hpIncrease, the pendingHP argument) is
 // drawn as pending one-HP boxes between the healthy and the missing ones; the missing hp left after it is decomposed
 // as before, so a big missing box the pending hp reaches is split into one-HP boxes.
-// TASK-1509: a pending box is dark (pendingColor) with a white heart (pendingMarkColor) inside its rim (concept Y36);
-// the bar draws the heart itself, so every place that draws a HealthBar shows it.
+// TASK-1973: a pending box is grey as a missing one, with a green '+' with a dark rim on its top right corner; the bar
+// draws the '+' itself, over all its boxes, so every place that draws a HealthBar shows it.
 class HealthBar {
     static BIG = 5
+    static MARK_COLOR = '#3dff5a'
+    static MARK_RIM = '#062b0c'
     // Count of repaintRects calls (TASK-1491 sync evidence: Entity.syncHPBar repaints only on a change).
     static repaints = 0
     constructor(pos, maxHP) {
         this.maxHP = maxHP
         this.healthColor = '#2bb52b'
         this.dmgColor = '#b3b3b3'
-        this.pendingColor = '#1a1a1a'
-        this.pendingMarkColor = '#ffffff'
         this._pos = pos
         this.repaintRects(maxHP)
     }
@@ -108,18 +108,18 @@ class HealthBar {
         this._pos = pos
         this.layout()
     }
-    repaintRects(hp, pending = 0) {
+    repaintRects(hp, pendingHP = 0) {
         ++HealthBar.repaints
         // Overkill affects gameplay HP, but cannot add missing-health boxes.
         const healthy = Math.max(0, Math.min(this.maxHP, Math.floor(hp)))
         const missing = this.maxHP - healthy
         // The pending heal fills at most the missing hp (NaN, negative: none).
-        const heal = Math.max(0, Math.min(missing, Math.floor(pending) || 0))
+        const heal = Math.max(0, Math.min(missing, Math.floor(pendingHP) || 0))
         const rest = missing - heal
         this.paintedHP = hp
-        this.paintedPending = pending
+        this.paintedPending = pendingHP
         this.rects = []
-        for (const [count, value, filled, pink] of [
+        for (const [count, value, filled, pending] of [
             [Math.floor(healthy / HealthBar.BIG), HealthBar.BIG, true, false], [healthy % HealthBar.BIG, 1, true, false],
             [heal, 1, false, true],
             [rest % HealthBar.BIG, 1, false, false], [Math.floor(rest / HealthBar.BIG), HealthBar.BIG, false, false]
@@ -128,7 +128,7 @@ class HealthBar {
                 const rect = new Rect(0, 0, 0, 0)
                 rect.hpValue = value
                 rect.healthy = filled
-                rect.pending = pink
+                rect.pending = pending
                 this.rects.push(rect)
             }
         }
@@ -136,7 +136,7 @@ class HealthBar {
     }
     // The box colour of a rect of this bar.
     colorOf(rect) {
-        return rect.healthy ? this.healthColor : rect.pending ? this.pendingColor : this.dmgColor
+        return rect.healthy ? this.healthColor : this.dmgColor
     }
     layout() {
         this.width = this.height = basis.r * 0.15
@@ -170,22 +170,21 @@ class HealthBar {
     ensureLayout() {
         const pos = this.pos, key = this.laidOut
         if (!key || key.rects !== this.rects || key.x !== pos.x || key.y !== pos.y || key.r !== basis.r ||
-                key.healthColor !== this.healthColor || key.dmgColor !== this.dmgColor ||
-                key.pendingColor !== this.pendingColor || key.pendingMarkColor !== this.pendingMarkColor) {
+                key.healthColor !== this.healthColor || key.dmgColor !== this.dmgColor) {
             this.layout()
             if (!key || key.rects !== this.rects || key.r !== basis.r || key.healthColor !== this.healthColor ||
-                    key.dmgColor !== this.dmgColor || key.pendingColor !== this.pendingColor ||
-                    key.pendingMarkColor !== this.pendingMarkColor)
+                    key.dmgColor !== this.dmgColor)
                 this.shape = undefined
             this.laidOut = {rects: this.rects, x: pos.x, y: pos.y, r: basis.r, healthColor: this.healthColor,
-                dmgColor: this.dmgColor, pendingColor: this.pendingColor, pendingMarkColor: this.pendingMarkColor}
+                dmgColor: this.dmgColor}
         }
     }
     paint(ctx) {
-        for (const rect of this.rects) {
+        for (const rect of this.rects)
             rect.draw(ctx)
+        // (after all boxes: a '+' reaches over the next one)
+        for (const rect of this.rects)
             if (rect.pending) this.drawPendingMark(ctx, rect)
-        }
     }
     paintSprite(ctx) {
         this.ensureLayout()
@@ -199,36 +198,40 @@ class HealthBar {
     spriteShape() {
         if (this.shape && !this.shape.dead)
             return this.shape
-        let key = 'H|' + basis.r + '|' + this.healthColor + '|' + this.dmgColor + '|' + this.pendingColor + '|' +
-            this.pendingMarkColor + '|'
+        let key = 'H|' + basis.r + '|' + this.healthColor + '|' + this.dmgColor + '|'
         for (const rect of this.rects)
             key += (rect.hpValue === HealthBar.BIG ? 'B' : '1') + (rect.healthy ? 'h' : rect.pending ? 'p' : 'm')
         const rects = this.rects, pos = this.pos
         return this.shape = SpriteCache.shape(key, () => {
-            let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity
-            for (const rect of rects) {
-                const sw = rect.strokeWidth || 0
-                x0 = Math.min(x0, rect.x - sw); y0 = Math.min(y0, rect.y - sw)
-                x1 = Math.max(x1, rect.x + rect.width + sw); y1 = Math.max(y1, rect.y + rect.height + sw)
-            }
+            const {x0, y0, x1, y1} = HealthBar.reach(rects)
             return x0 <= x1 ? {x0: x0 - pos.x, y0: y0 - pos.y, x1: x1 - pos.x, y1: y1 - pos.y} : {x0: 0, y0: 0, x1: 0, y1: 0}
         }, true, false)
     }
-    // The heart of a pending box (concept Y36: 0.86 of the inner width), clipped to the box inside its rim.
+    // The '+' of a pending box as filled boxes, in drawing order: its dark rim, then its green, each a wide and a tall one.
+    // Centred on the box's top right corner, so it reaches 0.5 of the box's width out of it (reach). The GPU renderer draws
+    // the same boxes (gpuRenderer.barOp).
+    static markBoxes(rect) {
+        const x = rect.x + rect.width, y = rect.y, s = rect.width * 0.72, green = s * 0.17, rim = s * 0.36, over = rim - green
+        const boxes = []
+        for (const [half, long, color] of [[rim, s / 2 + over, HealthBar.MARK_RIM], [green, s / 2, HealthBar.MARK_COLOR]])
+            boxes.push({x0: x - long, y0: y - half, x1: x + long, y1: y + half, color},
+                {x0: x - half, y0: y - long, x1: x + half, y1: y + long, color})
+        return boxes
+    }
     drawPendingMark(ctx, rect) {
-        const sw = rect.strokeWidth, x = rect.x + sw / 2, y = rect.y + sw / 2, w = rect.width - sw, h = rect.height - sw
-        if (!(w > 0 && h > 0)) return
-        const cx = x + w / 2, cy = y + h / 2, s = w * 0.86, top = cy - s * 0.3
-        ctx.save()
-        ctx.beginPath()
-        ctx.rect(x, y, w, h)
-        ctx.clip()
-        ctx.beginPath()
-        ctx.moveTo(cx, cy + s * 0.45)
-        ctx.bezierCurveTo(cx - s * 0.6, cy + s * 0.02, cx - s * 0.55, top - s * 0.32, cx, top + s * 0.02)
-        ctx.bezierCurveTo(cx + s * 0.55, top - s * 0.32, cx + s * 0.6, cy + s * 0.02, cx, cy + s * 0.45)
-        ctx.fillStyle = this.pendingMarkColor
-        ctx.fill()
-        ctx.restore()
+        for (const b of HealthBar.markBoxes(rect)) {
+            ctx.fillStyle = b.color
+            ctx.fillRect(b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0)
+        }
+    }
+    // The box {x0, y0, x1, y1} all rects of a bar (HealthBar or Bar) are drawn in: outlines and the '+' of pending ones.
+    static reach(rects) {
+        let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity
+        for (const rect of rects) {
+            const sw = rect.strokeWidth || 0, mark = rect.pending ? rect.width * 0.5 : 0
+            x0 = Math.min(x0, rect.x - sw); y0 = Math.min(y0, rect.y - Math.max(sw, mark))
+            x1 = Math.max(x1, rect.x + rect.width + Math.max(sw, mark)); y1 = Math.max(y1, rect.y + rect.height + sw)
+        }
+        return {x0, y0, x1, y1}
     }
 }

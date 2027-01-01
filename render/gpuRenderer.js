@@ -1364,22 +1364,28 @@ const gpuRenderer = {
     // device pixel, sampled on 4 sub-scanlines a pixel with each one's exact x cover (Skia's supersampled path scan), else as
     // a hairline whose alpha is its width (Skia draws such thin AA strokes so); the stroke composited over the fill. The bar
     // shows the pixels Canvas 2D draws it with at any scale and sub-pixel phase (but in the round corners), with no texture and
-    // no record made again when the camera moves. A pending box's heart (two cubics clipped to the box) is filled by the
-    // shader too (heartCover). false: not such a bar (rounded corners, other lines, an alpha): baked (bakeShape).
+    // no record made again when the camera moves. The '+' of a pending box is four more
+    // boxes without a stroke, after all the others (HealthBar.markBoxes). false: not such a bar (rounded corners, other lines, an alpha): baked (bakeShape).
     barOp(rec, owner, t) {
         const real = rec.real, rects = owner && owner.rects
         if (!Array.isArray(rects) || !rects.length || real.globalAlpha !== 1 || real.lineJoin !== 'round' || real.lineCap !== 'round') return false
-        const boxes = [], mark = owner.pendingMarkColor ? this.barColor(owner.pendingMarkColor) : null
+        const boxes = [], marks = []
         for (const r of rects) {
             const c = r.cornerRadius
             if (r.light || c && (c[0] || c[1] || c[2] || c[3])) return false
-            if (r.pending && (typeof owner.drawPendingMark !== 'function' || !mark || !(r.strokeWidth > 0))) return false
             const x0 = r.x, y0 = r.y, x1 = r.x + r.width, y1 = r.y + r.height, sw = r.strokeWidth || 0
             if (![x0, y0, x1, y1, sw].every(Number.isFinite) || !(x1 >= x0 && y1 >= y0)) return false
             const fill = r.color ? this.barColor(r.color) : null, stroke = sw > 0 ? this.barColor(r.strokeColor) : null
             if (r.color && !fill || sw > 0 && !stroke) return false
-            boxes.push({x0, y0, x1, y1, h: sw / 2, fill, stroke, mark: r.pending ? mark : null})
+            boxes.push({x0, y0, x1, y1, h: sw / 2, fill, stroke})
+            if (r.pending)
+                for (const b of HealthBar.markBoxes(r)) {
+                    const color = this.barColor(b.color)
+                    if (!color) return false
+                    marks.push({x0: b.x0, y0: b.y0, x1: b.x1, y1: b.y1, h: 0, fill: color, stroke: null})
+                }
         }
+        boxes.push(...marks)
         this.flushVector(rec)
         rec.ops.push({bar: boxes, volatile: false, m: [t.a, t.b, t.c, t.d, t.e, t.f]})
         return true
@@ -1404,11 +1410,11 @@ const gpuRenderer = {
         return v
     },
     // TASK-1764 (THE ENTITY BATCH). The entity layers' sprites and bars drawn by one Pixi batch renderer (a BatchRenderer with
-    // ENTITY_VERTEX, ENTITY_FRAGMENT and six more numbers a vertex), so a bar between two sprites ends no draw call (each bar was
+    // ENTITY_VERTEX, ENTITY_FRAGMENT and five more numbers a vertex), so a bar between two sprites ends no draw call (each bar was
     // a mesh, a draw call of its own: 54-85 a frame). A vertex: its device position, uv, colour (a sprite's tint and alpha; a
     // bar's fill), texture index (-1: a bar) and aRect (a sprite: the uv box its samples are clamped to, its image's in an atlas
-    // page: entityTexture; a bar: its box in device pixels), aStroke and aMark (a bar's colours).
-    ENTITY_VERTEX_SIZE: 12,
+    // page: entityTexture; a bar: its box in device pixels), aStroke (a bar's outline colour).
+    ENTITY_VERTEX_SIZE: 11,
     // The textures a draw call picks from: the images are in a page or two, the others are the baked looks and rasters of live
     // parts (more of those: another draw call). Pixi's 32 make its fragment shader pick among 32 at every pixel.
     ENTITY_TEXTURES: 4,
@@ -1434,14 +1440,13 @@ const gpuRenderer = {
                     f32[aIndex + 3] = uvs[k + 1]
                     if (bar) {
                         const q = k >> 3, r = q * 4
-                        u32[aIndex + 4] = bar.colours[q * 3]
+                        u32[aIndex + 4] = bar.colours[q * 2]
                         f32[aIndex + 5] = -1
                         f32[aIndex + 6] = bar.rects[r]
                         f32[aIndex + 7] = bar.rects[r + 1]
                         f32[aIndex + 8] = bar.rects[r + 2]
                         f32[aIndex + 9] = bar.rects[r + 3]
-                        u32[aIndex + 10] = bar.colours[q * 3 + 1]
-                        u32[aIndex + 11] = bar.colours[q * 3 + 2]
+                        u32[aIndex + 10] = bar.colours[q * 2 + 1]
                     }
                     else {
                         u32[aIndex + 4] = colour
@@ -1451,7 +1456,6 @@ const gpuRenderer = {
                         f32[aIndex + 8] = box ? box[2] : 1
                         f32[aIndex + 9] = box ? box[3] : 1
                         u32[aIndex + 10] = 0
-                        u32[aIndex + 11] = 0
                     }
                     aIndex += size
                 }
@@ -1466,7 +1470,7 @@ const gpuRenderer = {
                 this.addAttribute('aVertexPosition', this._buffer, 2, false, F).addAttribute('aTextureCoord', this._buffer, 2, false, F)
                     .addAttribute('aColor', this._buffer, 4, true, B).addAttribute('aTextureId', this._buffer, 1, false, F)
                     .addAttribute('aRect', this._buffer, 4, false, F).addAttribute('aStroke', this._buffer, 4, true, B)
-                    .addAttribute('aMark', this._buffer, 4, true, B).addIndex(this._indexBuffer)
+                    .addIndex(this._indexBuffer)
             }
         }
         // imageBatch: the buildings' and the bloom's sprites (most of the entities' pixels, never a bar among them) without the
@@ -1489,10 +1493,10 @@ const gpuRenderer = {
     // A bar op's display object: a quad per box (the box grown by its half line width and 1.5 device pixels), put into the
     // entity batch at the camera of each frame; its transform the op's (the caller's).
     barObject(op) {
-        const n = op.bar.length, rects = new Float32Array(n * 4), colours = new Uint32Array(n * 3), indices = new Uint16Array(n * 6)
+        const n = op.bar.length, rects = new Float32Array(n * 4), colours = new Uint32Array(n * 2), indices = new Uint16Array(n * 6)
         const byte = v => Math.round(v * 255), pack = c => c ? (byte(c[0]) | byte(c[1]) << 8 | byte(c[2]) << 16 | byte(c[3]) << 24) >>> 0 : 0
         op.bar.forEach((b, k) => {
-            colours.set([pack(b.fill), pack(b.stroke), pack(b.mark)], k * 3)
+            colours.set([pack(b.fill), pack(b.stroke)], k * 2)
             indices.set([0, 1, 2, 0, 2, 3].map(i => k * 4 + i), k * 6)
         })
         const element = {_texture: PIXI.Texture.WHITE, vertexData: new Float32Array(n * 8), uvs: new Float32Array(n * 8), indices,
@@ -1524,7 +1528,6 @@ const gpuRenderer = {
         attribute float aTextureId;
         attribute vec4 aRect;
         attribute vec4 aStroke;
-        attribute vec4 aMark;
         uniform mat3 projectionMatrix;
         uniform mat3 translationMatrix;
         uniform vec4 tint;
@@ -1534,7 +1537,6 @@ const gpuRenderer = {
         varying vec2 vDev;
         varying vec4 vRect;
         varying vec4 vStroke;
-        varying vec4 vMark;
         void main() {
             gl_Position = vec4((projectionMatrix * translationMatrix * vec3(aVertexPosition, 1.0)).xy, 0.0, 1.0);
             vTextureCoord = aTextureCoord;
@@ -1543,7 +1545,6 @@ const gpuRenderer = {
             vDev = aVertexPosition;
             vRect = aRect;
             vStroke = aStroke;
-            vMark = aMark;
         }`,
     // A sprite: its texture (%forloop%: Pixi's pick by vTextureId, sampled at vTextureCoord, here the clamped uv) times its
     // colour. A bar (vTextureId -1): barOp's boxes.
@@ -1555,7 +1556,6 @@ const gpuRenderer = {
         varying vec2 vDev;
         varying vec4 vRect;
         varying vec4 vStroke;
-        varying vec4 vMark;
         uniform sampler2D uSamplers[%count%];
         vec4 spriteColor(vec2 vTextureCoord) {
             vec4 color;
@@ -1602,63 +1602,6 @@ const gpuRenderer = {
             k *= 1.0 - min(1.0, tent(p.y - r.y) * span(r.x - E, r.x, p.x)) * w;
             return 1.0 - k;
         }
-        // A pending box's heart (HealthBar.drawPendingMark: two cubics, clipped to the box inside its rim), filled as Skia's
-        // analytic scan does (SkAnalyticCubicEdge): each cubic cut at its y extremum (a fixed t of this shape: HEART_T), a piece
-        // drawn as 2..64 lines (a count of its curvature in device pixels), the y of each line's ends snapped to 1/4 pixel, the
-        // exact area of that outline in the pixel, times the clip box's cover. The right cubic is the left one's mirror.
-        const float HEART_T = 0.802958;
-        vec2 cubic(vec2 a, vec2 b, vec2 c, vec2 d, float t) {
-            float u = 1.0 - t;
-            return u * u * u * a + 3.0 * u * u * t * b + 3.0 * u * t * t * c + t * t * t * d;
-        }
-        // The integral of clamp(v, 0, 1) from 0 to v.
-        float ramp(float v) { return v <= 0.0 ? 0.0 : v < 1.0 ? 0.5 * v * v : v - 0.5; }
-        // The signed area of the pixel (0..1, 0..1) right of the line from a to b, within the line's own rows.
-        float lineArea(vec2 a, vec2 b) {
-            float y0 = clamp(a.y, 0.0, 1.0), y1 = clamp(b.y, 0.0, 1.0);
-            if (y0 == y1) return 0.0;
-            float k = (b.x - a.x) / (b.y - a.y), v0 = 1.0 - (a.x + (y0 - a.y) * k), v1 = 1.0 - (a.x + (y1 - a.y) * k);
-            float mean = abs(v1 - v0) < 0.001 ? clamp(0.5 * (v0 + v1), 0.0, 1.0) : (ramp(v1) - ramp(v0)) / (v1 - v0);
-            return (y1 - y0) * mean;
-        }
-        float heartBend(float a, float b, float c, float d) {
-            return max(abs(floor((a * 8.0 - b * 15.0 + c * 6.0 + d) * 9.5)), abs(floor((a + b * 6.0 - c * 15.0 + d * 8.0) * 9.5)));
-        }
-        // The lines Skia draws a cubic piece as (its diff_to_shift).
-        float heartLines(vec2 a, vec2 b, vec2 c, vec2 d) {
-            float dx = heartBend(a.x, b.x, c.x, d.x), dy = heartBend(a.y, b.y, c.y, d.y);
-            float dist = floor((max(dx, dy) + floor(min(dx, dy) * 0.5) + 16.0) / 32.0);
-            return dist < 2.0 ? 2.0 : dist < 8.0 ? 4.0 : dist < 32.0 ? 8.0 : dist < 128.0 ? 16.0 : dist < 512.0 ? 32.0 : 64.0;
-        }
-        // One piece's area in the pixel at o, and in the pixel mirrored about cx (its left edge at mx).
-        vec2 heartPiece(vec2 a, vec2 b, vec2 c, vec2 d, vec2 o, float mx) {
-            float n = heartLines(a, b, c, d);
-            vec2 area = vec2(0.0), q = vec2(a.x, floor((a.y - o.y) * 4.0 + 0.5) * 0.25);
-            for (int i = 1; i <= 64; ++i) {
-                if (float(i) > n) break;
-                vec2 e = cubic(a, b, c, d, float(i) / n);
-                e.y = floor((e.y - o.y) * 4.0 + 0.5) * 0.25;
-                area += vec2(lineArea(vec2(q.x - o.x, q.y), vec2(e.x - o.x, e.y)), lineArea(vec2(q.x - mx, q.y), vec2(e.x - mx, e.y)));
-                q = e;
-            }
-            return area;
-        }
-        float heartCover(vec4 r, float h, vec2 p) {
-            float x = r.x + h, y = r.y + h, w = r.z - r.x - 2.0 * h, hh = r.w - r.y - 2.0 * h;
-            if (w <= 0.0 || hh <= 0.0) return 0.0;
-            float clip = span(x, x + w, p.x) * span(y, y + hh, p.y);
-            if (clip <= 0.0) return 0.0;
-            float cx = x + w * 0.5, cy = y + hh * 0.5, s = w * 0.86, top = cy - s * 0.3;
-            vec2 a = vec2(cx, cy + s * 0.45), b = vec2(cx - s * 0.6, cy + s * 0.02), c = vec2(cx - s * 0.55, top - s * 0.32), d = vec2(cx, top + s * 0.02);
-            vec2 ab = mix(a, b, HEART_T), bc = mix(b, c, HEART_T), cd = mix(c, d, HEART_T);
-            vec2 abc = mix(ab, bc, HEART_T), bcd = mix(bc, cd, HEART_T), m = mix(abc, bcd, HEART_T);
-            vec2 o = p - 0.5;
-            float mx = 2.0 * cx - p.x - 0.5;
-            vec2 area = heartPiece(a, ab, abc, m, o, mx) + heartPiece(m, bcd, cd, d, o, mx);
-            float y0 = floor((d.y - o.y) * 4.0 + 0.5) * 0.25, y1 = floor((a.y - o.y) * 4.0 + 0.5) * 0.25;
-            area += vec2(lineArea(vec2(cx - o.x, y0), vec2(cx - o.x, y1)), lineArea(vec2(cx - mx, y0), vec2(cx - mx, y1)));
-            return min(1.0, abs(area.x) + abs(area.y)) * clip;
-        }
         vec4 barColor() {
             // (the pixel's centre: the interpolated device position is off by up to ~0.01 px at these magnitudes, enough to flip
             // a sub-scanline sample at a knife edge; snapped, it is exact)
@@ -1671,11 +1614,6 @@ const gpuRenderer = {
             float fa = f * vColor.a, sa = s * vStroke.a;
             vec3 col = vStroke.rgb * sa + vColor.rgb * fa * (1.0 - sa);
             float al = sa + fa * (1.0 - sa);
-            if (vMark.a > 0.0) {
-                float ma = clamp(heartCover(r, h, p), 0.0, 1.0) * vMark.a;
-                col = vMark.rgb * ma + col * (1.0 - ma);
-                al = ma + al * (1.0 - ma);
-            }
             return vec4(col, al);
         }
         void main() {

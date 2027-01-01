@@ -380,7 +380,7 @@ class CanvasPool {
 }
 // TASK-1513: bars (HealthBar, Bar) and outlined CoordTexts drawn on the main canvas from small cached rasters ('sprites')
 // instead of their paths and texts every frame: one drawImage per bar or text, where a bar drew a fill and a stroke per
-// box (and a clipped heart per pending box) and an outlined text a strokeText and a fillText, each with its state set.
+// box (and a '+' per pending box) and an outlined text a strokeText and a fillText, each with its state set.
 // A sprite is the shape's drawing (shape: what it draws, by key; anchor: the world point it is drawn at) rasterized at
 // the context's scale with its anchor at a sub-pixel phase, and blitted at whole device pixels with the same phase.
 // - Exact at rest: while the camera does not move (the main canvas's transform at drawMain repeats the frame before's),
