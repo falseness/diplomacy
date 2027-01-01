@@ -70,17 +70,24 @@ const FLOOD_BUBBLES = [['bubbles-0', 93, 62], ['bubbles-1', 73, 58], ['bubbles-2
 // fog gives nothing away. Each call compares every cell with the last answer's, so call it once a pass, not once a cell;
 // while nothing changed it is the same object.
 function floodLook() {
-    const arr = grid.arr, rows = arr[0].length, last = floodLook.last
+    const arr = grid.arr, rows = arr[0].length, size = arr.length * rows
     const board = [gameRound, currentSuddenDeathRound(), arr.length, rows, gameSettings.mapShape?.radius].join()
-    const kinds = new Uint8Array(arr.length * rows)
-    let same = last?.board === board
-    for (let x = 0, i = 0; x < arr.length; ++x)
+    let last = floodLook.last, same = last?.board === board
+    if (last?.kinds.length !== size) last = {kinds: new Uint8Array(size), buildings: new Array(size)}
+    const {kinds, buildings} = last
+    for (let x = 0, i = 0; x < arr.length; ++x) {
+        const column = arr[x]
         for (let y = 0; y < rows; ++y, ++i) {
-            const building = arr[x][y].building
-            kinds[i] = building instanceof Sea ? FLOOD_SEA : building.isMapEdge ? FLOOD_END : FLOOD_LAND
-            if (same && kinds[i] !== last.kinds[i]) same = false
+            // (the stored board asks several times a frame: a building is looked at once, its kind never changes)
+            const building = column[y].building
+            if (building === buildings[i]) continue
+            buildings[i] = building
+            const kind = building instanceof Sea ? FLOOD_SEA : building.isMapEdge ? FLOOD_END : FLOOD_LAND
+            if (kind !== kinds[i]) same = false
+            kinds[i] = kind
         }
-    if (!same) floodLook.last = {board, kinds, look: makeFloodLook(kinds, arr.length, rows)}
+    }
+    if (!same) floodLook.last = {board, kinds, buildings, look: makeFloodLook(kinds, arr.length, rows)}
     return floodLook.last.look
 }
 
@@ -261,12 +268,16 @@ const floodCoastArt = {
         g.setTransform(level, 0, 0, level, -left, -top)
         return {g, picture: {canvas, x: left / level, y: top / level, width: canvas.width / level, height: canvas.height / level}}
     },
-    wave(name, side, level) {
+    // Where the wave's picture name lies on side: [left, top, width, height] before its turn, and the box it takes turned.
+    waveBox(name, side) {
         const [left, top, width, height] = FLOOD_SURF[name].map((v, i) => (i < 2 ? v - 300 : v) / 150)
         const turn = (side - 3) * Math.PI / 3, c = Math.cos(turn), s = Math.sin(turn)
         const corners = [[left, top], [left + width, top], [left, top + height], [left + width, top + height]].map(([x, y]) => [x * c - y * s, x * s + y * c])
         const xs = corners.map(p => p[0]), ys = corners.map(p => p[1])
-        const {g, picture} = this.canvas([Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)], level)
+        return {left, top, width, height, turn, box: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]}
+    },
+    wave(name, side, level) {
+        const {left, top, width, height, turn, box} = this.waveBox(name, side), {g, picture} = this.canvas(box, level)
         g.rotate(turn)
         g.imageSmoothingQuality = 'high'
         g.drawImage(seaPictures.images['surf/' + name], left, top, width, height)
@@ -303,6 +314,65 @@ const floodCoastArt = {
         }
         return picture
     },
+    // Whether the coast of board's cell (i, j) is drawn on its side k: where the sea itself is shown or the map ends ('edge-').
+    coastShown(board, look, i, j, k) {
+        const names = look.cells[i][j]?.waves
+        if (!(names ? names[k] : look.shores[i][j] >> k & 1)) return false
+        if (names?.[k].startsWith('edge-')) return true
+        const [q, s] = FLOOD_SIDES[k], x = i + q, over = board.arr[x]?.[j - (i >> 1) + s + (x >> 1)]
+        return !!over && atmosphericLighting.seaShown(board, over)
+    },
+    // TASK-2011: what the flood shows on each of board's cells, a number a cell in board order (0: nothing), for the stored board to
+    // compare (Grid.floodStates): equal numbers are drawn alike. shown[number]: {box: how far its waves reach from the cell's centre, in
+    // hex radii, or null; edge: one of them lies past the map's end}. observed(i, j): whether an online observation holds the cell as
+    // it was (null: none does). A wave past the map's end is not on a fogged cell: its place is not in a cell's own picture,
+    // so its coming and going with the fog has to be seen here; any other goes with the cell's own fog.
+    shown: [{box: null, edge: false}],
+    numbers: new Map(),
+    states(board, observed) {
+        const look = floodLook(), rows = board.arr[0].length
+        if (!look.states || look.board !== board || observed) {
+            const states = new Uint32Array(board.arr.length * rows), edges = []
+            for (let i = 0, index = 0; i < board.arr.length; ++i)
+                for (let j = 0; j < rows; ++j, ++index) {
+                    if (!look.cells[i][j] && !look.shores[i][j] || observed?.(i, j)) continue
+                    states[index] = this.number(board, look, i, j)
+                    if (this.shown[states[index]].edge) edges.push(index)
+                }
+            if (observed) return this.hideFogged(board, states, edges)
+            Object.assign(look, {states, edges, board})
+        }
+        return this.hideFogged(board, look.states, look.edges)
+    },
+    hideFogged(board, states, edges) {
+        const rows = board.arr[0].length, hidden = !isFogOfWar ? [] : edges.filter(index => !board.fogOfWar[Math.floor(index / rows)][index % rows])
+        if (!hidden.length) return states
+        states = states.slice()
+        for (const index of hidden) states[index] = 0
+        return states
+    },
+    number(board, look, i, j) {
+        const cell = look.cells[i][j], sides = []
+        let key
+        if (cell && !cell.waves) {
+            if (!atmosphericLighting.seaShown(board, board.arr[i][j])) return 0
+            key = cell.depth + ',' + cell.lighter
+        }
+        else {
+            for (let k = 0; k < 6; ++k) if (this.coastShown(board, look, i, j, k)) sides.push(k)
+            if (!sides.length) return 0
+            key = sides.map(k => cell ? k + cell.waves[k] : k).join()
+            key = (cell ? 'waves ' : 'shore ') + key
+        }
+        let number = this.numbers.get(key)
+        if (number === undefined) {
+            const boxes = cell?.waves ? sides.map(k => this.waveBox(cell.waves[k], k).box) : []
+            number = this.shown.push({box: boxes.length ? [0, 1, 2, 3].map(n => Math[n < 2 ? 'min' : 'max'](...boxes.map(box => box[n]))) : null,
+                edge: sides.some(k => cell?.waves[k].startsWith('edge-'))}) - 1
+            this.numbers.set(key, number)
+        }
+        return number
+    },
     // The coast of board's cells (x, y) from show(x, y), for the sides where the sea itself is shown or the map ends ('edge-', the first
     // flood's: TASK-2010): every quiet shoreline, then every wave.
     draw(ctx, board, range, show) {
@@ -315,9 +385,7 @@ const floodCoastArt = {
                 const c = board.arr[i][j].hexagon.calcPos()
                 let sides = 0
                 for (let k = 0; k < 6; ++k) {
-                    if (!(names ? names[k] : shores >> k & 1)) continue
-                    const [q, s] = FLOOD_SIDES[k], x = i + q, over = board.arr[x]?.[j - (i >> 1) + s + (x >> 1)]
-                    if (!names?.[k].startsWith('edge-') && !(over && atmosphericLighting.seaShown(board, over))) continue
+                    if (!this.coastShown(board, look, i, j, k)) continue
                     if (names) waves.push([c, names[k], k])
                     else sides |= 1 << k
                 }
