@@ -1,6 +1,54 @@
 // TASK-2006: what the flood shows on each cell, as in artifacts/concepts/flood/codex/capture.js. Nothing is drawn here.
 // The pictures are assets/atmosphere/sea (ground by depth), sea-art (strokes, bubbles) and surf (the breaking wave).
 
+// TASK-2007: those pictures, requested once the game's own sprites are there (render/loadassets.js) and never waited for. All of
+// them or none: until ready(), and for good when one failed (after retryImage's tries), the sea is drawn as its icon.
+const seaPictures = {
+    DIR: 'assets/atmosphere/',
+    // Requests at a time: a slow host holds up only these, not the other files the page asks it for (a browser has 6 at a time).
+    PARALLEL: 4,
+    state: 'idle', // 'loading', 'ready' or 'failed'
+    images: null, // by name once ready: 'sea/sea-00@1x', 'sea-art/swirl', 'surf/surf-201'
+    names() {
+        const names = []
+        for (let tile = 0; tile < 27; ++tile)
+            for (const level of [1, 2, 4]) names.push(`sea/sea-${String(tile).padStart(2, '0')}@${level}x`)
+        for (const kind of ['surf', 'edge'])
+            for (let place = 0; place < 5; ++place)
+                for (const corners of ['00', '01', '10', '11']) names.push(`surf/${kind}-${place}${corners}`)
+        for (const [name] of [...FLOOD_STROKES, ...FLOOD_BUBBLES, ['fall']]) names.push('sea-art/' + name)
+        return names
+    },
+    load() {
+        if (this.state !== 'idle' || !otherSettings.atmosphericVisuals || typeof Image !== 'function') return
+        this.state = 'loading'
+        const names = this.names(), images = {}
+        let next = 0, left = names.length
+        const request = () => {
+            if (next === names.length) return
+            const name = names[next++], image = new Image()
+            image.onload = () => {
+                if (this.state !== 'loading') return
+                imageLoaded(image)
+                images[name] = image
+                if (--left) return request()
+                this.images = images
+                this.state = 'ready'
+                // The board is drawn again (the GPU renderer's records: gpuRenderer.retainedKey).
+                if (typeof grid !== 'undefined' && grid) grid.surfaceCacheState = undefined
+            }
+            image.onerror = () => {
+                if (this.state === 'loading' && !retryImage(image)) this.state = 'failed'
+            }
+            image.src = this.DIR + name + '.webp'
+        }
+        for (let i = 0; i < this.PARALLEL; ++i) request()
+    },
+    ready() {
+        return this.state === 'ready'
+    }
+}
+
 // The step over side k of a cell in axial coordinates [q, s]; side k runs clockwise from the corner at k * 60 degrees.
 const FLOOD_SIDES = [[1, 0], [0, 1], [-1, 1], [-1, 0], [0, -1], [1, -1]]
 const FLOOD_LAND = 0, FLOOD_SEA = 1, FLOOD_END = 2

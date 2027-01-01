@@ -2002,7 +2002,8 @@ const gpuRenderer = {
         const o = typeof otherSettings !== 'undefined' ? otherSettings : {}
         return [board.arr.length, board.arr[0].length, basis.r, typeof assets !== 'undefined' ? assets.size : 0, !!o.alwaysDisplayHPBar,
             !!o.alwaysDisplayMovesBar, !!o.atmosphericVisuals, !!o.usePolishedSprites, typeof gameSettings !== 'undefined' && gameSettings.drawFogLandmarks === true,
-            typeof isFogOfWar !== 'undefined' && !!isFogOfWar].join('|')
+            typeof isFogOfWar !== 'undefined' && !!isFogOfWar,
+            typeof seaPictures !== 'undefined' && seaPictures.ready()].join('|')
     },
     RETAIN_SEGMENTS: ['buildings', 'units', 'bars', 'glow'],
     // Called by Grid.drawGpuBoard after beginEntities: the cells of range compared (all of them the first time) and recorded

@@ -875,6 +875,10 @@ function menuImagesSettled() {
 let gameSpritesLoaded = false
 let resolveGameSprites
 const gameSpritesReady = new Promise(resolve => resolveGameSprites = resolve)
+// TASK-2007: the sea's pictures load after them; no game entry waits for these.
+gameSpritesReady.then(() => {
+    if (typeof seaPictures != 'undefined') seaPictures.load()
+})
 // The game entry waiting for the sprites ({control}: the pressed menu control the menu marks 'Loading…'), or null.
 let gameSpritesWaiting = null
 // Runs run() once the game sprites are loaded and cached: at once when they already are, else when gameSpritesReady

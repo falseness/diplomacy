@@ -260,6 +260,8 @@ class OtherSettingsTree {
             // Rebuild the board display on the next frame, without changing game state.
             grid.surfaceCacheState = undefined
         }
+        // TASK-2007: not requested while atmosphericVisuals was off.
+        if (typeof seaPictures !== 'undefined' && gameSpritesLoaded) seaPictures.load()
 
         if (usePolishedSprites != otherSettings.usePolishedSprites ||
             atmosphericVisuals !== otherSettings.atmosphericVisuals)
