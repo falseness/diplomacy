@@ -99,7 +99,9 @@ const turnPlayback = {
             return null
         // fog: the board's fog when the AI starts (the ended human's view; the AI's moves add their vision to it): rules
         // read it (a catapult's shot into fog, a placement next to fog), so a playback re-applies the steps with it.
+        // left: the cells of the units that face left (mirrorX: display only, not in the snapshot; TASK-1968).
         const recording = {player: index, round: gameRound, snapshot: JSON.stringify(getGameObject()), actions: [],
+            left: players.flatMap(p => p.units.filter(unit => !unit.killed && unit.mirrorX).map(unit => this.copyCoord(unit.coord))),
             endHash: null, fog: typeof isFogOfWar !== 'undefined' && isFogOfWar && grid.fogOfWar ?
                 grid.fogOfWar.map(column => Array.from(column)) : null}
         this.recordings[index] = recording
@@ -669,6 +671,12 @@ const turnPlaybackView = {
             loadFromJson(recording.snapshot)
         } finally {
             unpacker.ownSnapshot = false
+        }
+        // TASK-1968: the units face as they did when the AI's turn started (before takeBoard compares the cells' images).
+        for (const coord of recording.left) {
+            const unit = grid.getCell(coord).unit
+            if (unit.notEmpty())
+                unit.mirrorX = true
         }
         // TASK-1625: the loaded board goes into the Grid shown (Grid.takeBoard: its caches carry over where the cells are the
         // same); the loaded Grid keeps the board shown before. At the first load that is the computed board: the loaded Grid
