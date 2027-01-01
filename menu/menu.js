@@ -1449,6 +1449,9 @@ const HUB_CARD = {
     darkText: '#2a1a06',
     badge: {competitive: ['#d0443a', '#7a1813', 'swords'], 'co-op': ['#3a9a5c', '#155c30', 'shield']},
     button: ['#ffe3a3', '#e9a948'],
+    // The live bar: its fill left to right, glow, texts, countdown and Forfeit button; the rim and the dot are urgent's.
+    live: {fill: ['#5e1d12', 'rgba(36, 14, 22, 0.94)'], glow: 'rgba(255, 106, 61, 0.6)', halo: 'rgba(255, 106, 61, 0.3)',
+        text: '#ffc2ac', time: '#ffe1d6', button: 'rgba(255, 255, 255, 0.06)', buttonRim: 'rgba(255, 194, 172, 0.55)'},
     dotRing: 'rgba(255, 255, 255, 0.55)',
     seatRing: 'rgba(255, 255, 255, 0.45)',
     noColour: '#8a8a96',
@@ -1685,6 +1688,27 @@ function hubDrawGoldButton(ctx, box, label) {
     hubText(ctx, label, box.x + box.width / 2, box.y + box.height / 2, hubFont(1.55 * u, 800, true), HUB_CARD.darkText, 'center')
 }
 
+// Strokes a rounded box, dashed when dash is given.
+function hubStrokeRounded(ctx, box, radius, color, width, dash = []) {
+    ctx.save()
+    ctx.beginPath()
+    new Rect(box.x, box.y, box.width, box.height, Array(4).fill(radius)).drawShape(ctx)
+    ctx.closePath()
+    ctx.setLineDash(dash)
+    ctx.strokeStyle = color
+    ctx.lineWidth = width
+    ctx.stroke()
+    ctx.restore()
+}
+
+// The greyed Join of a lobby I cannot join now (row.blocked): the disabled plaque with a dashed rim.
+function hubDrawDisabledButton(ctx, box, label) {
+    const u = hubUnit(), style = MENU_THEME.disabled
+    hubFillRounded(ctx, box, 0.4 * u, style.fill)
+    hubStrokeRounded(ctx, box, 0.4 * u, style.rim, 0.12 * u, [0.5 * u, 0.35 * u])
+    hubText(ctx, label, box.x + box.width / 2, box.y + box.height / 2, hubFont(1.55 * u, 800, true), style.text, 'center')
+}
+
 // The title in the display font, then the mode in small caps when the title keeps 6 units; returns their width.
 function hubDrawTitle(ctx, row, x, y, maxWidth, color, weight = 700, size = 2.05, modeColor = HUB_CARD.dim) {
     const u = hubUnit(), titleFont = hubFont(size * hubUnit(), weight), modeFont = hubFont(1.5 * u, 800, true)
@@ -1891,6 +1915,63 @@ class HubReturnBar {
     }
 }
 
+// The live game's bar over the panels (concept A): the LIVE dot, the game's summary, its clock counting down, Forfeit and
+// Open. A click opens the game, except on Forfeit, which calls onForfeit(row) when it is set.
+class HubLiveBar extends HubReturnBar {
+    constructor(onOpen) {
+        super(onOpen)
+        this.onForfeit = null
+        this.forfeitButton = new HubButton('Forfeit', () => {})
+    }
+    place(x, y, width, height) {
+        super.place(x, y, width, height)
+        const u = hubUnit(), buttonHeight = 2.7 * u, top = y + (height - buttonHeight) / 2, openLeft = x + width - 8.3 * u
+        this.openButton.place(openLeft, top, 7 * u, buttonHeight, 1.55 * u)
+        this.forfeitButton.place(openLeft - 8.6 * u, top, 7.6 * u, buttonHeight, 1.5 * u)
+    }
+    click(pos) {
+        if (!this.row || !this.forfeitButton.rect.isInside(pos)) return super.click(pos)
+        this.onForfeit?.(this.row)
+        return true
+    }
+    draw(ctx) {
+        if (!this.row) return
+        const u = hubUnit(), {x, y, width, height} = this.rect, centerY = y + height / 2, row = this.row, style = HUB_CARD.live
+        const fill = ctx.createLinearGradient(x, 0, x + width, 0)
+        fill.addColorStop(0, style.fill[0])
+        fill.addColorStop(1, style.fill[1])
+        ctx.save()
+        ctx.shadowColor = style.glow
+        ctx.shadowBlur = 2.2 * u
+        hubFillRounded(ctx, this.rect, 0.8 * u, fill)
+        ctx.restore()
+        hubStrokeRounded(ctx, this.rect, 0.8 * u, HUB_CARD.urgent, 0.25 * u)
+        for (const [radius, color] of [[0.95 * u, style.halo], [0.5 * u, HUB_CARD.urgent]])
+            hubFillRounded(ctx, {x: x + 2 * u - radius, y: centerY - radius, width: 2 * radius, height: 2 * radius}, radius, color)
+        const liveWidth = hubText(ctx, 'LIVE', x + 3.3 * u, centerY, hubFont(1.7 * u, 800, true), style.text)
+        const badgeX = x + 6.8 * u + liveWidth, left = badgeX + 2.9 * u
+        hubDrawBadge(ctx, row.mode, badgeX, centerY, 3.7 * u)
+        hubDrawGoldButton(ctx, this.openButton.rect, 'Open')
+        const forfeit = this.forfeitButton.rect
+        hubFillRounded(ctx, forfeit, 0.4 * u, style.button)
+        hubStrokeRounded(ctx, forfeit, 0.4 * u, style.buttonRim, 0.12 * u)
+        hubText(ctx, 'Forfeit', forfeit.centerX, forfeit.centerY, hubFont(1.5 * u, 800, true), style.text, 'center')
+        // The time left, recomputed every frame from the row's clock, over the turn and the round; without a clock these
+        // are on the middle line.
+        const end = forfeit.x - 2 * u, turn = (row.yourTurn ? 'your turn · ' : '') + 'round ' + row.round
+        let blockWidth = hubText(ctx, turn, end, centerY + (row.clock ? 1.6 * u : 0), hubFont(1.5 * u), style.text, 'right')
+        if (row.clock) {
+            const timeY = centerY - 0.55 * u
+            const timeWidth = hubText(ctx, hubClockText(hubTimeLeft(row)), end, timeY, hubFont(2.7 * u, 800), style.time, 'right')
+            hubDrawIcon(ctx, 'clock', end - timeWidth - 1.6 * u, timeY, 2.2 * u, style.text)
+            blockWidth = Math.max(blockWidth, timeWidth + 2.8 * u)
+        }
+        const room = end - blockWidth - 2 * u - left
+        hubDrawTitle(ctx, row, left, centerY - 0.85 * u, room, MENU_THEME.text, 700, 1.9, HUB_CARD.warmDim)
+        hubDrawChips(ctx, row.tags, left, centerY + 1.25 * u, room)
+    }
+}
+
 // One panel of the hub: a heading with its count over the rows, drawn as text cards, and a slim gold scroll track at
 // its right. It scrolls on its own: the wheel over it, a touch drag in it, the arrow keys (OnlineHubTree.scrollKey).
 class HubPanel {
@@ -2025,7 +2106,7 @@ class HubPanel {
     }
     // A card (hub concept): the mode badge; the title with the mode, the tag chips under it; the right block: a game's
     // round (under a YOUR TURN tag) and players, a finished game's rounds and result tag, its date, its players, a
-    // lobby's seats and host beside its gold Join button. Your turn: warm with a gold rim; finished: dimmed; the
+    // lobby's seats and host beside its gold Join button (greyed when blocked). Your turn: warm with a gold rim; finished: dimmed; the
     // selected card has a light rim.
     drawCard(ctx, row, r, u) {
         const theme = MENU_THEME, selected = row.id === this.lists.selectedId, finished = row.kind === 'finished'
@@ -2045,7 +2126,8 @@ class HubPanel {
         const font = hubFont(1.5 * u), roundFont = hubFont(1.5 * u, 800, true)
         if (row.kind === 'lobby') {
             const join = HubPanel.joinRect(r)
-            hubDrawGoldButton(ctx, join, 'Join')
+            if (row.blocked) hubDrawDisabledButton(ctx, join, 'Join')
+            else hubDrawGoldButton(ctx, join, 'Join')
             const end = join.x - pad
             ctx.font = font
             const host = hubEllipsis(ctx, 'host ' + row.host, 0.35 * inner)
@@ -2085,7 +2167,7 @@ class HubPanel {
     }
 }
 
-// The hub's rows (menu.onlineHub.list): rows is the whole buildHubRows list, split over the return bar and the two
+// The hub's rows (menu.onlineHub.list): rows is the whole buildHubRows list, split over the return bar, the live bar and the two
 // panels (hubPanelRows); a chosen row is selected and passed to onRow.
 class HubLists {
     constructor() {
@@ -2097,6 +2179,8 @@ class HubLists {
         this.games = new HubPanel(this, 'Your games', n => n === 1 ? '1 game' : `${n} games`, 'game')
         this.lobbies = new HubPanel(this, 'Open lobbies', n => n === 1 ? '1 lobby' : `${n} lobbies`, 'lobby')
         this.bar = new HubReturnBar(row => this.choose(row))
+        this.live = null
+        this.liveBar = new HubLiveBar(row => this.choose(row))
         // The panel the arrow keys scroll when the mouse is over neither: the last one wheeled, touched or clicked.
         this.lastPanel = this.games
     }
@@ -2107,8 +2191,8 @@ class HubLists {
         this.rows = rows
         const {myLobby, live, games, lobbies} = hubPanelRows(rows)
         this.myLobby = this.bar.row = myLobby
-        // The live game is the first card of my games.
-        this.games.setRows(live ? [{...live, kind: 'game'}, ...games] : games)
+        this.live = this.liveBar.row = live
+        this.games.setRows(games)
         this.lobbies.setRows(lobbies)
         this.onRowsChanged?.()
     }
@@ -2116,10 +2200,11 @@ class HubLists {
         this.selectedId = row.id
         this.onRow?.(row)
     }
-    // Where a click opens row id (my lobby: the bar's Open button), its panel scrolled to show it whole; null when
+    // Where a click opens row id (my lobby, the live game: its bar's Open button), its panel scrolled to show it whole; null when
     // the row is not shown.
     rowPoint(id) {
-        if (this.myLobby?.id === id) return {x: this.bar.openButton.centerX, y: this.bar.openButton.centerY}
+        for (const {row, openButton} of [this.bar, this.liveBar])
+            if (row?.id === id) return {x: openButton.centerX, y: openButton.centerY}
         for (const panel of this.panels) {
             const index = panel.rows.findIndex(row => row.id === id)
             if (index < 0) continue
@@ -2302,11 +2387,13 @@ class OnlineHubTree {
         this.status = new Text(NaN, NaN, 1, '', MENU_THEME.text)
         this.list = new HubLists()
         this.list.onRow = row => {
-            // TASK-1726: the chosen card (my lobby: the return bar's Open) is the control whose 'Loading…' these show.
+            // TASK-1726: the chosen card (a bar: its Open) is the control whose 'Loading…' these show.
             const control = this.rowControl(row)
+            // The server would refuse a blocked lobby: the notice says why, till the live game is listed as finished.
+            if (row.blocked) return this.setNotice(lobbyJoinErrorText('ALREADY_IN_LIVE_GAME'), this.list.live?.id)
             // lobby:join of my own lobby returns it, so both open the room.
             if (row.kind === 'lobby' || row.kind === 'myLobby') this.joinLobby(row.id, control)
-            else if (row.kind === 'game') this.openGame(row.id, control)
+            else if (row.kind === 'game' || row.kind === 'live') this.openGame(row.id, control)
             else if (row.kind === 'finished') this.openReplay(row.id, control)
         }
         this.list.onRowsChanged = () => this.layout()
@@ -2331,13 +2418,13 @@ class OnlineHubTree {
         this.account = account
         this.status.text = account ? 'Signed in as ' + account.nickname : 'signing in…'
         if (account && this.notice) this.status.text += ' · ' + this.notice
-        this.buttons = account ? [...this.list.panels, this.list.bar, this.nicknameButton, this.createButton,
+        this.buttons = account ? [...this.list.panels, this.list.bar, this.list.liveBar, this.nicknameButton, this.createButton,
             this.backButton] : [this.backButton]
         this.layout()
         if (account && this.menu.selectedTree === this) this.startFeed()
     }
     // In hub units from the top: the logo row (the logo centred, the account chip and the beta tag at the right), the
-    // return bar when I have a lobby, the notice line when there is one, the two panels of equal width filling the
+    // return bar when I have a lobby, the live bar when I have a live game, the notice line when there is one, the two panels of equal width filling the
     // rest, the bottom row with create game and back. Everything from the current WIDTH x HEIGHT (TASK-1485: also after
     // a screen resize), with the logo, the status line and the panels' row heights (re-set when the hub unit changed).
     layout() {
@@ -2368,6 +2455,10 @@ class OnlineHubTree {
         if (this.list.myLobby) {
             this.list.bar.place(side, y, WIDTH - 2 * side, 3.8 * u)
             y += 4.8 * u
+        }
+        if (this.list.live) {
+            this.list.liveBar.place(side, y, WIDTH - 2 * side, 5.6 * u)
+            y += 6.6 * u
         }
         this.noticeY = y + 1.2 * u
         if (this.account && this.notice) y += 3.4 * u
@@ -2415,10 +2506,10 @@ class OnlineHubTree {
         this.notice = ''
         this.noticeGame = null
     }
-    // TASK-1726: a row's card rect as the pressed control ({rect}; my lobby: the return bar's Open button), or null.
+    // TASK-1726: a row's card rect as the pressed control ({rect}; my lobby, the live game: its bar's Open button), or null.
     rowControl(row) {
-        if (this.list.myLobby && this.list.myLobby.id === row.id && row.kind === 'myLobby')
-            return this.list.bar.openButton
+        for (const bar of [this.list.bar, this.list.liveBar])
+            if (bar.row && bar.row.id === row.id && bar.row.kind === row.kind) return bar.openButton
         for (const panel of this.list.panels) {
             const index = panel.rows.indexOf(row)
             if (index >= 0) return {rect: panel.rowRect(index)}
@@ -2539,6 +2630,7 @@ class OnlineHubTree {
                 'center')
         }
         this.list.bar.draw(ctx)
+        this.list.liveBar.draw(ctx)
         for (const panel of this.list.panels) panel.draw(ctx)
         this.createButton.draw(ctx)
         this.backButton.draw(ctx)
