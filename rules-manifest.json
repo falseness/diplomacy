@@ -1,7 +1,7 @@
 {
   "format": 1,
   "algorithm": "sha256(path NUL bytes NUL ...)",
-  "rulesVersion": "dc3dc4d214c4e66428cc97158b9becd6199a0c68aa896da170dd37ab84011122",
+  "rulesVersion": "88d50fe1c0da66a7729e9bf62510e93b02ea47726bb4dbb3feab1b11cd55bdd9",
   "scripts": [
     {
       "path": "options/assert.js",
@@ -35,7 +35,7 @@
     },
     {
       "path": "options/tutorials.js",
-      "sha256": "692323ad09ff14609887da0797b0d4ba2932eb7194400e2b0b297b677b8e8cbc",
+      "sha256": "2fae8e0a9157c9d2431958105c8d755fc5315d4a30ad56492836484bab6cfb85",
       "bytes": 61278
     },
     {
@@ -100,7 +100,7 @@
     },
     {
       "path": "ai/coop-map-scaling.js",
-      "sha256": "ab9fb78f8e178fb753abe965201cda2abd09e82d53729b1cd75939abf8439bbf",
+      "sha256": "2aae0799448d18d145ed939a672e85d7689e3908a8f01088818699573885f078",
       "bytes": 8658
     },
     {
@@ -480,7 +480,7 @@
     },
     {
       "path": "ai/wave-config.js",
-      "sha256": "93833b86c84c42993963c11793987af530ec831db4c18ff3a792a6fcfef02753",
+      "sha256": "4589fa0850c09e931eb22e24c7a9b883fc2c6df1c9827569ff149709ae157fab",
       "bytes": 4634
     },
     {

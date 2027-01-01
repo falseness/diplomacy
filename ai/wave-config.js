@@ -28,7 +28,7 @@ const COOP_TYPED_WAVE_SCHEDULE = Object.freeze({
     siege: [[16, 'bombard'], [32, 'mortar']],
     heavy: [[24, 'bulwark']],
     cavalry: [[16, 'ravager'], [24, 'hound']],
-    chaos: [[28, 'demonLord']],
+    chaos: [[32, 'demonLord']],
     mage: [[24, 'hexcaster'], [36, 'demonQueen']],
     brute: [[16, 'brute']],
     ember: [[16, 'emberArcher']]

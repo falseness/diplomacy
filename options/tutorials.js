@@ -533,7 +533,7 @@ function createTutorial6Map() {
     // Fourteen typed portals share the open eastern battlefield (five of them mage, three siege: (10,6) and the
     // northern (11,1) and southern (12,7), each with a starting Bombard). Starting defenders occupy their own
     // portals; chaos starts empty and follows the game's chaos schedule (a demon lord every 4 rounds from
-    // round 28). Red's archers start further west at (8,7), (8,4) and (10,4), so they can
+    // round 32). Red's archers start further west at (8,7), (8,4) and (10,4), so they can
     // retreat to the towns in time.
     let size = {x: 16, y: 9}
     let towns = [{x: 1, y: 4}, {x: 6, y: 4}]
