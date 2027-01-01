@@ -1,7 +1,7 @@
 {
   "format": 1,
   "algorithm": "sha256(path NUL bytes NUL ...)",
-  "rulesVersion": "80728313b7f28118d195d6efebd78d2deac724e8cde7b583fe8997c676ce6927",
+  "rulesVersion": "a02d92fc7054926595f66543ae20a37b1269719c86f2942e1754a5ade3c71d84",
   "scripts": [
     {
       "path": "options/assert.js",
@@ -175,8 +175,8 @@
     },
     {
       "path": "interface/nextTurnPause.js",
-      "sha256": "66800baacfc234c1604d2a74685b26bb876c39e85d5c3439ceb241b214d812e6",
-      "bytes": 4488
+      "sha256": "1ce2b58f80204cff8f35dcb1e601927e553d024ed82f82d55b79f86b77d6ff22",
+      "bytes": 5449
     },
     {
       "path": "sprites/sprite.js",

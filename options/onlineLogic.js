@@ -1014,6 +1014,9 @@ const onlineAiWinDeclined = new Map()
 // The open online game is over on the last board the server sent (set by SetupServerCommunicationLogic): the game-over
 // screen (interface/statisticsinterface.js OnlineResultInterface) waits for it, not for a local end not yet committed.
 let onlineGameOver = null
+// The open online game's round order as the last accepted board carries it (turnOrder, protocol doc 4.2; set by
+// SetupServerCommunicationLogic), [] without one: preTurnOrder (interface/nextTurnPause.js).
+let onlineTurnOrder = null
 
 // A server board (packed, as received) is terminal: a partial board's status, a co-op result, or fewer than two
 // competitive players with a town or a unit (stored boards drop killed entities; server/lobby/gameReplay.js isTerminalBoard).
@@ -1067,6 +1070,7 @@ function closeOnlineGameSocket() {
     onlinePause = null
     onlineAiWin = null
     onlineGameOver = null
+    onlineTurnOrder = null
     onlineActionStream()?.stop()
     onlinePauseStatus = 'running'
     delete window.kick
@@ -1340,6 +1344,7 @@ function SetupServerCommunicationLogic(gameID) {
         decline: () => { if (aiWinRound !== null) onlineAiWinDeclined.set(gameID, aiWinRound) },
     }
     on(socket, 'game:aiWinOffer', offer => { if (offer?.gameID === gameID) offerAiWin(offer) })
+    onlineTurnOrder = () => socket === onlineSocket && acceptedBoard?.turnOrder || []
     onlineGameOver = () => socket === onlineSocket && !kicked && onlineBoardFinished(acceptedBoard)
     // Freezes the board and shows a panel with the message; returns the panel's button factory.
     const showPanel = (label, message) => {

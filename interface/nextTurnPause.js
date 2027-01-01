@@ -1,3 +1,17 @@
+// The round's turn order for the pre-turn screen (TASK-1947): [{seats: [{playerIndex, state, nickname}]}], the groups
+// play in parallel, a group's seats one after another; state: 'done' | 'playing' | 'waiting', 'you' for the seat whose
+// screen it is. Only living human seats: no neutral, demon or AI seat.
+// Online it is the accepted board's turnOrder, offline one group in seat order without nicknames.
+function preTurnOrder() {
+    if (gameSettings.isOnline)
+        return (onlineTurnOrder?.() ?? []).map(({seats}) => ({seats: seats.map(({playerIndex, state, nickname}) =>
+            ({playerIndex, state: playerIndex === whooseTurn ? 'you' : state, nickname}))}))
+    const seats = players.flatMap((player, playerIndex) => player.constructor !== Player || player.isLost ? [] : [{
+        playerIndex,
+        state: playerIndex === whooseTurn ? 'you' : playerIndex < whooseTurn ? 'done' : 'waiting'
+    }])
+    return seats.length ? [{seats}] : []
+}
 class NextTurnPauseInterface {
     #visible = false
     constructor() {
