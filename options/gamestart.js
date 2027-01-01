@@ -1794,6 +1794,8 @@ class GameManager {
     // Zoom limits from the screen and the whole board (TASK-1219, TASK-1281): zooming out stops where the slab (top
     // face and sides, the geometry fitCamera fits) fills CAMERA_LIMITS.fill = 1/1.3 of the screen on its tighter side
     // (about 30% sky), so the whole board can always be seen, however small its hexes get; zooming in stops at 1.
+    // With hint panels beside the board on a desktop pointer, zooming out reaches the fit that spans them too (boardFit,
+    // TASK-1959), so fitCamera can open the board with every panel whole on a screen of any shape.
     // mapBorder.slab is the slab's box, which the pan limits keep whole on screen on an axis where it is smaller than the screen.
     static CAMERA_LIMITS = {fill: 1 / 1.3, max: 1}
     static updateScaleLimits() {
@@ -1802,7 +1804,25 @@ class GameManager {
         const s = mapBorder.slab
         const fitAll = s ? Math.min(this.CAMERA_LIMITS.fill * WIDTH / (s.right - s.left),
             this.CAMERA_LIMITS.fill * HEIGHT / (s.bottom - s.top)) : max
-        mapBorder.scale = {min: Math.min(fitAll, max), max, fitAll}
+        const panelsFit = s && this.sidePanelsShown() && isDesktopPointer() ? this.boardFit() : max
+        mapBorder.scale = {min: Math.min(fitAll, panelsFit, max), max, fitAll}
+    }
+    // The keyboard hint and settings panels beside the board are shown (render/draw.js; not loaded on the server).
+    static sidePanelsShown() {
+        return typeof backgroundHintsShown === 'function' && backgroundHintsShown()
+    }
+    // The scale that fits the whole slab (top face and sides) on the screen with CAMERA_FIT.margin of the shorter screen
+    // side around it, its width spanning the panels beside the board, symmetrically about the board's centre.
+    static boardFit() {
+        const b = mapDepth.surfaceBounds, margin = this.CAMERA_FIT.margin * Math.min(WIDTH, HEIGHT)
+        let boardWidth = b.right - b.left
+        const boardHeight = b.bottom - b.top + mapDepth.depth
+        if (this.sidePanelsShown()) {
+            const centre = (b.left + b.right) / 2, pad = BACKGROUND_HINT_PAD * basis.r
+            for (const rect of backgroundHintRects())
+                boardWidth = Math.max(boardWidth, 2 * Math.max(centre - rect.x + pad, rect.x + rect.width + pad - centre))
+        }
+        return Math.min((WIDTH - 2 * margin) / boardWidth, (HEIGHT - 2 * margin) / boardHeight)
     }
     // The game draws in WIDTH x HEIGHT canvas pixels fixed at load (index.html scales the canvas box to the
     // window), so after a resize or an orientation change the limits are recomputed for that screen and the
@@ -1820,22 +1840,13 @@ class GameManager {
     // the zoom-out limit of the standard 21-cell board in landscape (5/21 of basis.r = the longer screen
     // side / 18), in either orientation. Otherwise, and with atmospheric visuals off, the camera stays as
     // it is (the map's top-left corner at full zoom). Zoom limits: updateScaleLimits.
-    // With the keyboard hint panels beside the board (Tutorial 1 on a desktop, render/draw.js), the fitted width
-    // spans them too, symmetrically about the board's centre, so they stay whole on screen.
+    // With panels beside the board (render/draw.js) the fitted width spans them too (boardFit), so they stay whole on screen.
     static CAMERA_FIT = {margin: 0.04, readableRadius: 5 / 21 / 18}
     static fitCamera() {
         const b = mapDepth.surfaceBounds
         if (!otherSettings.atmosphericVisuals || !b || !(b.right > b.left))
             return this.cameraFit = {fitted: false, reason: 'off'}
-        const margin = this.CAMERA_FIT.margin * Math.min(WIDTH, HEIGHT)
-        let boardWidth = b.right - b.left
-        const boardHeight = b.bottom - b.top + mapDepth.depth
-        if (typeof backgroundHintsShown === 'function' && backgroundHintsShown()) {
-            const centre = (b.left + b.right) / 2, pad = BACKGROUND_HINT_PAD * basis.r
-            for (const rect of backgroundHintRects())
-                boardWidth = Math.max(boardWidth, 2 * Math.max(centre - rect.x + pad, rect.x + rect.width + pad - centre))
-        }
-        const fit = Math.min((WIDTH - 2 * margin) / boardWidth, (HEIGHT - 2 * margin) / boardHeight)
+        const fit = this.boardFit()
         const readable = Math.max(mapBorder.scale.min,
             this.CAMERA_FIT.readableRadius * Math.max(WIDTH, HEIGHT) / basis.r)
         const decision = {fitScale: fit, readableScale: readable, fitHexRadius: fit * basis.r,

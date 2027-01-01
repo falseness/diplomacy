@@ -1,7 +1,7 @@
 {
   "format": 1,
   "algorithm": "sha256(path NUL bytes NUL ...)",
-  "rulesVersion": "2df1cb380fd1317857354bc15c3493c319c7a0e90a0148c6f83421eb4090b9db",
+  "rulesVersion": "662a8033487d4082114f211205739cc2dce04de6de76c6cc1815ea231f973ac2",
   "scripts": [
     {
       "path": "options/assert.js",
@@ -30,8 +30,8 @@
     },
     {
       "path": "options/gamestart.js",
-      "sha256": "6abd08b88d45eb1c0251386a5ca865fac90656a875a875415c298da7411a30ce",
-      "bytes": 104699
+      "sha256": "657f91f42b984e8d0b571b779929c91a9e17806de33efe4887b2ce20982d6bb1",
+      "bytes": 105465
     },
     {
       "path": "options/tutorials.js",
