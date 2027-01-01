@@ -21,7 +21,7 @@ function mutedColor(hex, brightness, saturation) {
     return `rgb(${rgb.map(c => Math.round(Math.max(0, Math.min(255, grey + (c - grey) * saturation)))).join(', ')})`
 }
 // The screen between two turns (TASK-1948, concept E6): a muted parchment sheet with a ribbon in the seat's colour, a
-// stats row (round, gold formula, time), room for the round's turn order and a gold 'Start turn' button, its only bright
+// stats row (round, gold formula, time), the round's turn order (TASK-1949) and a gold 'Start turn' button, its only bright
 // element. A click anywhere (or Enter) starts the turn.
 class NextTurnPauseInterface {
     static INK = '#5a3e16'
@@ -38,7 +38,7 @@ class NextTurnPauseInterface {
     // a new order keeps it right. The sheet grows by a row per group; on a screen too low for all rows they shrink.
     layout() {
         const u = this.unit = Math.min(WIDTH / 100, HEIGHT / 62), wide = WIDTH / HEIGHT > 1.75
-        const groups = this.visible ? preTurnOrder().length : 0
+        const order = this.visible ? preTurnOrder() : [], groups = order.length
         const ribbon = (wide ? 6.4 : 6) * u, stats = (wide ? 5 : 5.2) * u, top = (wide ? 4 : 4.5) * u
         const button = (wide ? 5.4 : 6.2) * u, row = (wide ? 6.2 : 7) * u
         const width = wide ? 0.8 * WIDTH : Math.min(0.62 * WIDTH, 76 * u) * (gameSettings.isOnline ? 1.25 : 1)
@@ -50,6 +50,20 @@ class NextTurnPauseInterface {
         this.statsY = this.ribbon.y + ribbon + stats
         const buttonWidth = (wide ? 24 : 28) * u
         this.button = {x: (WIDTH - buttonWidth) / 2, y: y + height - 2.2 * u - button, width: buttonWidth, height: button}
+        const rowsTop = this.statsY + top
+        this.layoutRows(order, rowsTop, groups ? Math.min(row, (this.button.y - 2.5 * u - rowsTop) / groups) : 0)
+    }
+    // The turn order's rows: a groove per group and its seats' medallions ({x, y, r}) in step columns, the same in every
+    // row: the n-th seats of all groups stand under each other. Online a column also holds the seat's nickname.
+    layoutRows(order, top, rowHeight) {
+        const u = this.unit, x = this.sheet.x + 5 * u, width = this.sheet.width - 10 * u, named = gameSettings.isOnline
+        const column = width / Math.max(1, ...order.map(({seats}) => seats.length))
+        const r = Math.min(0.34 * rowHeight, 2.4 * u, column / (named ? 8 : 3.6)), height = 0.62 * rowHeight + 0.4 * u
+        this.rows = order.map(({seats}, group) => {
+            const y = top + (group + 0.5) * rowHeight
+            return {x, y: y - height / 2, width, height, seats: seats.map((seat, step) =>
+                ({...seat, x: x + column * step + (named ? 1.8 * r + 0.6 * u : column / 2), y, r}))}
+        })
     }
     get visible() {
         return this.#visible
@@ -247,6 +261,114 @@ class NextTurnPauseInterface {
         }
         ctx.restore()
     }
+    // The round's turn order: seats of a group play one after another, left to right; the groups play in parallel.
+    drawOrder(ctx) {
+        for (const row of this.rows) {
+            this.drawGroove(ctx, row)
+            row.seats.forEach((seat, step) => {
+                const next = row.seats[step + 1], {x, y, r} = seat
+                let end = x + 1.6 * r
+                if (seat.nickname) {
+                    // A nickname leaves room for a short chevron line, the last one for the groove's round end.
+                    const room = (next ? next.x - 3.5 * r : row.x + row.width - 0.6 * r) - end
+                    end += this.drawNickname(ctx, seat, end, room) + r
+                }
+                if (next)
+                    this.drawChevron(ctx, end, next.x - 1.6 * r, y, Math.max(1.5, 0.12 * r))
+                this.drawSeat(ctx, seat)
+            })
+        }
+    }
+    drawGroove(ctx, {x, y, width, height}) {
+        ctx.save()
+        roundedRectPath(ctx, x, y, width, height, height / 2)
+        ctx.fillStyle = 'rgba(90, 62, 22, 0.1)'
+        ctx.fill()
+        // The light on its lower edge makes it recessed.
+        ctx.lineWidth = 1
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)'
+        ctx.beginPath()
+        ctx.moveTo(x + 0.75 * height, y + height)
+        ctx.lineTo(x + width - 0.75 * height, y + height)
+        ctx.stroke()
+        ctx.restore()
+    }
+    // A line from x to tip that ends in a chevron.
+    drawChevron(ctx, x, tip, y, lineWidth) {
+        const back = tip - 2.6 * lineWidth * Math.cos(0.6), side = 2.6 * lineWidth * Math.sin(0.6)
+        ctx.save()
+        ctx.strokeStyle = 'rgba(90, 62, 22, 0.35)'
+        ctx.lineWidth = lineWidth
+        ctx.lineCap = 'round'
+        ctx.beginPath()
+        ctx.moveTo(x, y)
+        ctx.lineTo(tip, y)
+        ctx.stroke()
+        ctx.beginPath()
+        ctx.moveTo(back, y - side)
+        ctx.lineTo(tip, y)
+        ctx.lineTo(back, y + side)
+        ctx.stroke()
+        ctx.restore()
+    }
+    // The seat's nickname from x, cut to room; returns its width.
+    drawNickname(ctx, {nickname, state, y, r}, x, room) {
+        const you = state === 'you', font = this.font(0.78 * r, you ? 800 : 700)
+        ctx.save()
+        ctx.font = font
+        const text = hubEllipsis(ctx, nickname, room), width = ctx.measureText(text).width
+        if (state === 'done')
+            ctx.globalAlpha = 0.45
+        this.drawText(ctx, text, x, y + 0.04 * r, font, you ? NextTurnPauseInterface.BUTTON_INK : NextTurnPauseInterface.INK)
+        ctx.restore()
+        return width
+    }
+    // A medallion in its state: done is faded, playing has a dot, you a gold ring, waiting is dimmed with an hourglass.
+    drawSeat(ctx, {playerIndex, state, x, y, r}) {
+        const disc = (cx, cy, radius, fill) => {
+            ctx.beginPath()
+            ctx.arc(cx, cy, radius, 0, 2 * Math.PI)
+            ctx.fillStyle = fill
+            ctx.fill()
+        }
+        const badge = (radius, fill) => {
+            disc(x + 0.7 * r, y - 0.7 * r, radius, fill)
+            ctx.lineWidth = 0.07 * r
+            ctx.strokeStyle = '#1b1424'
+            ctx.stroke()
+        }
+        ctx.save()
+        if (state === 'done')
+            ctx.globalAlpha = 0.45
+        if (state === 'playing') {
+            const glow = ctx.createRadialGradient(x, y, 0.8 * r, x, y, 1.6 * r)
+            glow.addColorStop(0, 'rgba(255, 255, 255, 0.35)')
+            glow.addColorStop(1, 'rgba(255, 214, 140, 0)')
+            disc(x, y, 1.6 * r, glow)
+        }
+        if (state === 'you') {
+            ctx.save()
+            ctx.beginPath()
+            ctx.arc(x, y, 1.45 * r, 0, 2 * Math.PI)
+            ctx.lineWidth = Math.max(2, 0.14 * r)
+            ctx.strokeStyle = '#ffc25a'
+            ctx.shadowColor = 'rgba(255, 194, 90, 0.8)'
+            ctx.shadowBlur = 0.8 * r
+            ctx.stroke()
+            ctx.restore()
+        }
+        this.drawMedallion(ctx, playerIndex, players[playerIndex].hexColor, x, y, state === 'you' ? 1.1 * r : r)
+        if (state === 'playing') {
+            badge(0.24 * r, '#ffffff')
+            disc(x + 0.7 * r, y - 0.7 * r, 0.11 * r, '#1b1424')
+        }
+        if (state === 'waiting') {
+            disc(x, y, 0.88 * r, 'rgba(10, 14, 32, 0.3)')
+            badge(0.32 * r, '#f4e6c4')
+            this.drawHourglass(ctx, x + 0.7 * r, y - 0.7 * r, 0.36 * r, '#1b1424')
+        }
+        ctx.restore()
+    }
     drawButton(ctx) {
         const {x, y, width, height} = this.button, u = this.unit, cx = x + width / 2, cy = y + height / 2
         ctx.save()
@@ -295,6 +417,7 @@ class NextTurnPauseInterface {
         this.drawSheet(ctx)
         this.drawRibbon(ctx)
         this.drawStats(ctx)
+        this.drawOrder(ctx)
         this.drawButton(ctx)
     }
 }
