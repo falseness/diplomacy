@@ -180,6 +180,9 @@ class Player {
         }
     }
     crisisPenalty() {
+        // Offline the army turns to dust once its player sees the board (render/healFx.js, UI only).
+        if (typeof healFx !== 'undefined')
+            healFx.unpaid(this)
         for (let i = 0; i < this.units.length; ++i) {
             this.units[i].kill()
         }

@@ -504,6 +504,8 @@ const turnPlaybackView = {
             startReal: this.now(), recordingStart: this.now(), stepReal: 0, stepScaled: 0, frames: 0, dwell: 0,
             home: screen.centre(), moved: false, screen,
             clock: {real0: this.now(), scaled0: 0, speed: 1}, wrapped: [],
+            // (slots whose turn start was shown: their army's dust is not played again at the end)
+            started: new Set(),
             stash: {later: attackFx.later, attackView: attackFx.view, sequential: attackFx.sequential,
                 heals: healFx.effects, healView: healFx.view},
             log: {player: recordings.map(recording => recording.player), round: recordings[0].round, viewer, steps,
@@ -741,16 +743,23 @@ const turnPlaybackView = {
         const recording = p.recordings[p.recordingIndex]
         const step = recording.actions[p.stepIndex]
         const action = step.action
+        // (what a turn start shows is judged by the viewer's fog, not by the recorded one)
+        const view = isFogOfWar ? grid.fogOfWar : null
         this.useRulesFog(p)
         const unit = action.t === 'unit' ? this.cell(action.from)?.unit : null
         const path = unit && unit.notEmpty() ? this.unitPath(action) : null
         const heals = action.t === 'start' ? healFx.before(whooseTurn) : null
+        if (action.t === 'start') {
+            p.started.add(recording.player)
+            healFx.view = view
+        }
         let result
         try {
             result = turnPlayback.applyStep(action)
         } finally {
             if (heals)
                 healFx.after(heals)
+            healFx.view = null
         }
         const entry = {i: p.stepIndex, t: action.t, ok: !!(result && result.ok)}
         p.log.entries.push(entry)
@@ -1055,10 +1064,12 @@ const turnPlaybackView = {
         if (!left)
             this.adoptCache(played)
         // Shown: the AI turns' effects played (or cut: a skip, the settings turned off); else (a drift) they play as without
-        // a playback. The next human's own heals (its turn start) always stay. A left game keeps none.
+        // a playback. The next human's own heals (its turn start) always stay. A left game keeps none. An AI's army that died
+        // unpaid (TASK-1995) turns to dust once: here when the playback was cut before that AI's turn start.
         const shown = result === 'ok' || result === 'skipped' || result === 'superseded' || result === 'off'
         attackFx.later = shown || left ? [] : p.stash.later
-        healFx.effects = left ? [] : shown ? p.stash.heals.filter(e => !e.other) : p.stash.heals
+        healFx.effects = left ? [] : p.stash.heals.filter(e => !e.other || (e.kind === 'unpaid' ?
+            result !== 'superseded' && !p.started.has(e.slot) : !shown))
         if (!left)
             healFx.hideUnits()
         actionManager.clear()

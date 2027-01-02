@@ -30,9 +30,12 @@
 // TASK-1994: kind 'unpaid' (concept S1): a unit that died because its army was not paid stands whole until its start, then
 // breaks from left to right into dust of its own colours that blows away to the right. It is dead and off the board, so it is
 // not in hidden and no check of its state ends it: its time does (prune). The units start one after another from the left
-// (startDust); none is skipped for maxDrawn: more units have fewer grains each (dustOf). Nothing queues it here yet.
+// (startDust); none is skipped for maxDrawn: more units have fewer grains each (dustOf).
+// TASK-1995: offline Player.crisisPenalty queues it (unpaid) for the turn player's army and for an AI's units the viewer
+// sees; an AI's in fog when the view opens are dropped (prune). A unit made on or moved onto such a cell is seen at once: the
+// dead one's picture is not drawn over it, only its dust.
 // API: play(event), draw(ctx, now), isActive(), clear(), now(); the hooks call before(slot) / after(snapshot), healed(player),
-// endTurn(), setViewer(slot), remoteBefore(records) / remoteAfter(snapshot) and prune().
+// unpaid(player), endTurn(), setViewer(slot), remoteBefore(records) / remoteAfter(snapshot) and prune().
 // Removing this file and its guarded calls leaves the game as it was.
 class HealFx {
     // Most effects queued (a bound on memory): a new one drops the oldest.
@@ -126,6 +129,22 @@ class HealFx {
         if (this.pending && this.pending.player === player)
             this.after(this.pending)
     }
+    // Player.crisisPenalty is about to kill player's army at its turn start (between before and after: offline): an 'unpaid'
+    // effect for each unit (others': on a cell the viewer sees).
+    unpaid(player) {
+        const pending = this.pending
+        if (!pending || pending.player !== player)
+            return
+        for (const unit of player.units) {
+            if (unit.killed || pending.other && !this.seen(unit.coord))
+                continue
+            const effect = this.play({entity: unit, coord: {x: unit.coord.x, y: unit.coord.y}, kind: 'unpaid', sprite: this.imageOf(unit)})
+            if (effect) {
+                effect.other = pending.other
+                effect.slot = pending.slot
+            }
+        }
+    }
     // After the turn start: a heal event for each entity whose hp rose (others': on a cell the viewer sees). Once per
     // snapshot.
     after(snapshot) {
@@ -152,11 +171,12 @@ class HealFx {
         }
         return n
     }
-    // A turn ends: its own effects stop; others' waiting ones (an AI turn just played) stay for the next view. A local
+    // A turn ends: its own effects stop; others' waiting ones (an AI turn just played) stay for the next view, but not the
+    // rest of an army whose dust has begun (its wave has start times). A local
     // human's ending turn leaves its fog as the view others' heals are judged by (offline).
     endTurn() {
         this.pending = null
-        this.effects = this.effects.filter(e => e.other && !e.begun)
+        this.effects = this.effects.filter(e => e.other && !e.begun && (e.kind !== 'unpaid' || e.startTime === null))
         this.hideUnits()
         const ending = typeof players !== 'undefined' && typeof whooseTurn !== 'undefined' ? players[whooseTurn] : null
         if (ending && ending.constructor === Player && !(typeof gameSettings !== 'undefined' && gameSettings.isOnline))
@@ -282,6 +302,8 @@ class HealFx {
             return
         const panning = this.panning(moved)
         const before = this.effects.length
+        // (an AI's army is not shown in the fog of the view that opened)
+        this.effects = this.effects.filter(e => e.kind !== 'unpaid' || !e.other || e.startTime !== null || this.seen(e.coord))
         if (!this.held() && this.effects.some(e => e.startTime === null)) {
             this.startDust(now)
             if (this.effects.some(e => e.startTime === null))
@@ -551,9 +573,11 @@ class HealFx {
     // fades (drawGrains). The cells still in place are one canvas (e.dust.canvas) the leaving ones are cut out of.
     drawUnpaid(ctx, e, s, scale) {
         const x0 = e.entity.pos.x, y0 = e.entity.pos.y
+        // (a unit that stands there now is not covered)
+        const free = typeof grid === 'undefined' || grid.getUnit(e.coord).isEmpty()
         if (s <= 0) {
             const image = this.imageOf(e.entity) || e.sprite
-            if (image)
+            if (image && free)
                 ctx.drawImage(image, x0, y0)
             return
         }
@@ -565,7 +589,8 @@ class HealFx {
             const g = canvas.getContext('2d')
             for (let c; (c = cells[dust.gone]) && c.leave <= s; ++dust.gone)
                 g.clearRect(edge(c.i), edge(c.j), edge(c.i + 1) - edge(c.i), edge(c.j + 1) - edge(c.j))
-            ctx.drawImage(canvas, x0, y0)
+            if (free)
+                ctx.drawImage(canvas, x0, y0)
         }
     }
     drawGrains(ctx, e, s) {

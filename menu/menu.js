@@ -4138,6 +4138,9 @@ class Menu {
         // pause below, and nothing of it keeps running (options/turnPlayback.js).
         if (typeof turnPlaybackView !== 'undefined')
             turnPlaybackView.cancel()
+        // The turn start's effects go with their game (render/healFx.js).
+        if (typeof healFx !== 'undefined')
+            healFx.clear()
         gameExit = true
         const lobbyGame = onlineSession.openGameID !== null
         if (onlineSocket) {
