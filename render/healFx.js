@@ -27,6 +27,10 @@
 // the same entity on the same cell with more hp, not hit before the diff (a heal needs wasHitted false; an undo of a hit
 // restores hp of a hit entity), on a cell seen before and after it (a cell revealed from fog is not a heal); the player's
 // own heals online too. A peer's observed mid-turn action (onlineObservation) never heals (heals happen at turn starts).
+// TASK-1994: kind 'unpaid' (concept S1): a unit that died because its army was not paid stands whole until its start, then
+// breaks from left to right into dust of its own colours that blows away to the right. It is dead and off the board, so it is
+// not in hidden and no check of its state ends it: its time does (prune). The units start one after another from the left
+// (startDust); none is skipped for maxDrawn: more units have fewer grains each (dustOf). Nothing queues it here yet.
 // API: play(event), draw(ctx, now), isActive(), clear(), now(); the hooks call before(slot) / after(snapshot), healed(player),
 // endTurn(), setViewer(slot), remoteBefore(records) / remoteAfter(snapshot) and prune().
 // Removing this file and its guarded calls leaves the game as it was.
@@ -36,9 +40,14 @@ class HealFx {
     // Most effects playing at once (the wave's cap): one due while that many play is skipped.
     maxDrawn = 16
     // ms of the unit effect (the concept's unit part: 0.7 of its 1 s loop) and of the building repair.
-    durations = {unit: 700, building: 900}
+    durations = {unit: 700, building: 900, unpaid: 1350}
     // The wave's start step: min(step, span / n) ms for n heals.
     wave = {step: 60, span: 1500}
+    // The dust's wave: ms before its first unit, the most between two units and the most for all of them (the last ends at
+    // lead + span + durations.unpaid = 2600 ms).
+    dustWave = {lead: 200, step: 150, span: 1050}
+    // image -> {copy, px, n, colours}: its copy in main memory, the pixels and the colours of its n x n cells (dustSource).
+    dustSources = new Map()
     // The last wave started (tests and evidence): its clock, heals started, step, heals skipped off screen.
     lastWave = null
     effects = []
@@ -56,6 +65,14 @@ class HealFx {
         2 * Math.PI * ((j / 2 * 0.618 + 0.05) % 1))
     // The repair's two taps: when their spark bursts start (in s).
     static TAPS = [0.15, 0.45]
+    // The dust (TASK-1994): a grain's flight as a part of its unit's time, and the colours it goes through.
+    static DUST_FLIGHT = 0.45
+    static DUST_SHADES = 5
+    // Random numbers in (0, 1) that only depend on coord (a function giving the next one).
+    static random(coord) {
+        let seed = (coord.x * 7919 + coord.y * 104729 + 1) * 48271 % 2147483647
+        return () => (seed = seed * 16807 % 2147483647) / 2147483647
+    }
     // Counters for tests and evidence: effects queued, dropped by the queue bound, heals of no animated kind, heals skipped
     // off screen when their wave started, effects skipped by the cap (maxDrawn).
     stats = {queued: 0, dropped: 0, skipped: 0, offscreen: 0, capped: 0}
@@ -202,18 +219,21 @@ class HealFx {
         }
         return n
     }
-    // event: {entity, coord, kind 'unit' | 'building', amount, from (hp before), sprite}. Its clock starts on the first frame
+    // event: {entity, coord, kind 'unit' | 'building', amount, from (hp before), sprite}, or {entity, coord, kind 'unpaid',
+    // sprite} for a unit that dies unpaid (played before or after its kill). Its clock starts on the first frame
     // drawn without the pass-device screen (prune). Returns the effect, or null.
     play(event) {
-        if (!this.enabled() || !event || !event.entity || !(event.amount > 0))
+        const unpaid = event?.kind === 'unpaid'
+        if (!this.enabled() || !event || !event.entity || !unpaid && !(event.amount > 0))
             return null
-        if (event.kind !== 'unit' && event.kind !== 'building') {
+        if (!unpaid && event.kind !== 'unit' && event.kind !== 'building') {
             ++this.stats.skipped
             return null
         }
         const unit = event.entity
         const effect = event
-        effect.from ??= unit.hp - event.amount
+        if (!unpaid)
+            effect.from ??= unit.hp - event.amount
         effect.sprite ??= this.imageOf(unit)
         effect.duration = this.durations[event.kind]
         // (set by startWave; begun: started by startDue)
@@ -223,7 +243,7 @@ class HealFx {
         effect.moves = unit.moves
         // The bar before the heal (the pips the effect fills in): its own HealthBar at the entity's bar position.
         effect.oldBar = null
-        if (unit.hpBar && typeof HealthBar !== 'undefined') {
+        if (!unpaid && unit.hpBar && typeof HealthBar !== 'undefined') {
             effect.oldBar = new HealthBar(unit.hpBar.pos, unit.maxHP)
             // TASK-1491: the heal fills exactly the pink (pending) pips the bar showed before it.
             effect.oldBar.repaintRects(effect.from, event.amount)
@@ -262,10 +282,15 @@ class HealFx {
             return
         const panning = this.panning(moved)
         const before = this.effects.length
-        if (!this.held() && this.effects.some(e => e.startTime === null))
-            this.startWave(now)
+        if (!this.held() && this.effects.some(e => e.startTime === null)) {
+            this.startDust(now)
+            if (this.effects.some(e => e.startTime === null))
+                this.startWave(now)
+        }
         this.effects = this.effects.filter(e => {
             const u = e.entity
+            if (e.kind === 'unpaid')
+                return !this.finished(e, now)
             if (u.killed || u.hp !== e.hp || panning && this.finished(e, now))
                 return false
             // (others' waiting heals: the AI played on after its heals; a unit still on its cell keeps its effect)
@@ -278,6 +303,33 @@ class HealFx {
         this.startDue(now)
         if (this.effects.length !== before)
             this.hideUnits()
+    }
+    // The waiting 'unpaid' effects' wave, from now: one off the main canvas is dropped (nothing of it stays on the board), the
+    // others start from left to right, units of one column in an order of their own.
+    startDust(now) {
+        const waiting = this.effects.filter(e => e.kind === 'unpaid' && e.startTime === null)
+        if (!waiting.length)
+            return
+        const ctx = typeof mainCtx !== 'undefined' ? mainCtx : null
+        const t = ctx?.getTransform?.(), w = ctx?.canvas?.width, h = ctx?.canvas?.height, half = assets.size / 2
+        const skipped = new Set(waiting.filter(({entity: {pos}}) => {
+            const x = t ? t.a * (pos.x + half) + t.c * (pos.y + half) + t.e : 0, y = t ? t.b * (pos.x + half) + t.d * (pos.y + half) + t.f : 0
+            return w > 0 && h > 0 && !(x >= 0 && y >= 0 && x <= w && y <= h)
+        }))
+        this.stats.offscreen += skipped.size
+        if (skipped.size)
+            this.effects = this.effects.filter(e => !skipped.has(e))
+        const army = waiting.filter(e => !skipped.has(e)), {lead, step, span} = this.dustWave
+        for (const e of army) {
+            e.order = HealFx.random(e.coord)()
+            // (read back from the GPU here, while the army stands, not when a unit starts)
+            this.dustSource(this.imageOf(e.entity) || e.sprite)
+        }
+        army.sort((a, b) => a.entity.pos.x - b.entity.pos.x || a.order - b.order)
+        army.forEach((e, i) => {
+            e.startTime = now + lead + i * Math.min(step, span / Math.max(1, army.length - 1))
+            e.army = army.length
+        })
     }
     // The waiting effects' wave, from now: those whose entity's centre is off the main canvas are skipped (stats.offscreen,
     // settled: finished at once), the rest start by their distance from the canvas centre, min(wave.step, wave.span / n) ms
@@ -319,11 +371,15 @@ class HealFx {
     startDue(now) {
         let playing = 0
         for (const e of this.effects)
-            if (e.begun && now - e.startTime < e.duration)
+            if (e.kind !== 'unpaid' && e.begun && now - e.startTime < e.duration)
                 ++playing
         for (const e of this.effects) {
             if (e.begun || e.startTime === null || e.startTime > now)
                 continue
+            if (e.kind === 'unpaid') {
+                e.begun = true
+                continue
+            }
             if (playing >= this.maxDrawn) {
                 this.settle(e, now)
                 e.capped = true
@@ -363,7 +419,8 @@ class HealFx {
     hideUnits() {
         this.hidden.clear()
         for (const e of this.effects)
-            this.hidden.add(e.entity)
+            if (e.kind !== 'unpaid')
+                this.hidden.add(e.entity)
     }
     // An effect plays or waits for its start in a wave (one behind the pass-device screen or held at its end does not).
     isActive() {
@@ -397,6 +454,7 @@ class HealFx {
         const lod = typeof grid !== 'undefined' && (grid.lod || !!grid.lodTransform?.(ctx))
         // (the board's transform: cached bars are made for it, blitBars)
         this.restTransform = t
+        const flying = []
         for (const e of this.effects) {
             const u = e.entity
             const cx = u.pos.x + half, cy = u.pos.y + half
@@ -408,12 +466,23 @@ class HealFx {
             // (an effect waiting behind the pass-device screen or for its start in the wave: its first pose, the bar before
             // the heal)
             const s = e.startTime === null || !e.begun ? 0 : Math.max(0, Math.min(1, (now - e.startTime) / e.duration))
-            if (e.kind === 'building')
+            if (e.kind === 'unpaid') {
+                this.drawUnpaid(ctx, e, s, Math.abs(t.a))
+                flying.push([e, s])
+            }
+            else if (e.kind === 'building')
                 this.drawRepair(ctx, e, this.finished(e, now) && e.begun ? 1 : s, lod)
             else if (this.finished(e, now) && e.begun)
                 this.drawUnit(ctx, e, 0, 1.4, 0, lod)
             else
                 this.drawUnitHeal(ctx, e, s, lod)
+            ctx.restore()
+        }
+        // (every unit's grains after all the pictures: over them, and one run of rectangles for the GPU's recorder)
+        if (flying.length) {
+            ctx.save()
+            for (const [e, s] of flying)
+                this.drawGrains(ctx, e, s)
             ctx.restore()
         }
     }
@@ -476,6 +545,108 @@ class HealFx {
             }
         }
         ctx.restore()
+    }
+    // The dust (S1), s in [0, 1]; scale: device px per world unit. The picture in small cells: each stays in place until its
+    // leave time (a ragged front from left to right), then flies right and up as a square grain that darkens, shrinks and
+    // fades (drawGrains). The cells still in place are one canvas (e.dust.canvas) the leaving ones are cut out of.
+    drawUnpaid(ctx, e, s, scale) {
+        const x0 = e.entity.pos.x, y0 = e.entity.pos.y
+        if (s <= 0) {
+            const image = this.imageOf(e.entity) || e.sprite
+            if (image)
+                ctx.drawImage(image, x0, y0)
+            return
+        }
+        const dust = e.dust ??= this.dustOf(e, scale)
+        if (!dust)
+            return
+        const {canvas, cells, n} = dust, edge = i => Math.round(i * canvas.width / n)
+        if (dust.gone < cells.length) {
+            const g = canvas.getContext('2d')
+            for (let c; (c = cells[dust.gone]) && c.leave <= s; ++dust.gone)
+                g.clearRect(edge(c.i), edge(c.j), edge(c.i + 1) - edge(c.i), edge(c.j + 1) - edge(c.j))
+            ctx.drawImage(canvas, x0, y0)
+        }
+    }
+    drawGrains(ctx, e, s) {
+        const dust = e.dust
+        if (!dust || s <= 0)
+            return
+        const {cells, step} = dust, x0 = e.entity.pos.x, y0 = e.entity.pos.y, r = basis.r
+        for (let k = 0; k < dust.gone; ++k) {
+            const c = cells[k], p = (s - c.leave) / HealFx.DUST_FLIGHT
+            if (!c.colours || p >= 1)
+                continue
+            const go = p * p * 0.6 + p * 0.4, size = step * (1 - 0.55 * p) * c.size
+            ctx.globalAlpha = 1 - p * p
+            ctx.fillStyle = c.colours[Math.min(HealFx.DUST_SHADES - 1, Math.floor(p * HealFx.DUST_SHADES))]
+            ctx.fillRect(x0 + c.i * step + go * r * c.right + Math.sin(c.phase + p * 6) * 0.05 * r,
+                y0 + c.j * step - go * r * c.up + Math.sin(c.phase * 2 + p * 4) * 0.05 * r, size, size)
+        }
+    }
+    // An 'unpaid' effect's picture and its cells by leave time, made when it starts: n cells a side, at most 40 and no smaller
+    // than 2 device px, fewer in an army above maxDrawn so that all its grains are no more than those of maxDrawn units. The
+    // grains' randomness comes from the unit's cell: the same unit breaks the same way every time. Null without a picture.
+    dustOf(e, scale) {
+        const source = this.dustSource(this.imageOf(e.entity) || e.sprite)
+        if (!source)
+            return null
+        const image = source.copy
+        const fewer = Math.sqrt(Math.min(1, this.maxDrawn / e.army))
+        const n = Math.max(6, Math.round(fewer * Math.min(40, image.width * scale / 2)))
+        const canvas = document.createElement('canvas')
+        canvas.width = image.width
+        canvas.height = image.height
+        canvas.getContext('2d', {willReadFrequently: true}).drawImage(image, 0, 0)
+        const colours = this.dustCells(source, n), random = HealFx.random(e.coord), cells = []
+        for (let j = 0; j < n; ++j)
+            for (let i = 0; i < n; ++i) {
+                const front = 0.55 * (0.8 * i + 0.2 * (n - j)) / n + 0.3 * random() + 0.06 * Math.sin(9 * j / n)
+                cells.push({i, j, leave: front, right: 0.95 * (0.6 + random()), up: 0.15 + 0.75 * random(),
+                    phase: 2 * Math.PI * random(), size: 1.1 * (0.6 + 0.9 * random()), colours: colours[j * n + i]})
+            }
+        // (the first grain leaves at s = 0, the last one is gone at s = 1)
+        const fronts = cells.filter(c => c.colours).map(c => c.leave), first = Math.min(...fronts), last = Math.max(...fronts)
+        for (const c of cells)
+            c.leave = Math.max(0, Math.min(1, (c.leave - first) / (last - first || 1))) * (1 - HealFx.DUST_FLIGHT)
+        cells.sort((a, b) => a.leave - b.leave)
+        return {canvas, cells, n, step: canvas.width / n, gone: 0}
+    }
+    // image's entry in dustSources, made on first use; null without a picture. Its pixels are read once, here: each
+    // read waits for the GPU.
+    dustSource(image) {
+        if (!(image?.width > 0))
+            return null
+        let source = this.dustSources.get(image)
+        // (a sprite rebuilt at another size is the same canvas)
+        if (source?.copy.width !== image.width) {
+            const copy = document.createElement('canvas')
+            copy.width = image.width
+            copy.height = image.height
+            const g = copy.getContext('2d', {willReadFrequently: true})
+            g.drawImage(image, 0, 0)
+            const px = g.getImageData(0, 0, copy.width, copy.height).data
+            if (this.dustSources.size >= 16)
+                this.dustSources.clear()
+            this.dustSources.set(image, source = {copy, px, n: 0, colours: null})
+        }
+        return source
+    }
+    // The colour at the middle of each of the picture's n x n cells, as the fill styles of a grain's flight (it darkens); null
+    // where the picture is empty.
+    dustCells(source, n) {
+        if (source.n !== n) {
+            const {px, copy: {width, height}} = source
+            source.n = n
+            source.colours = Array.from({length: n * n}, (_, k) => {
+                const o = 4 * (Math.floor((Math.floor(k / n) + 0.5) * height / n) * width + Math.floor((k % n + 0.5) * width / n))
+                return px[o + 3] < 60 ? null : Array.from({length: HealFx.DUST_SHADES}, (_, shade) => {
+                    const m = Math.min(0.55, 0.8 * (shade + 0.5) / HealFx.DUST_SHADES)
+                    return `rgb(${[70, 52, 44].map((v, q) => Math.round(px[o + q] * (1 - m) + v * m)).join()})`
+                })
+            })
+        }
+        return source.colours
     }
     // The building repair (H-B), s in [0, 1] (1: done, its bars as the board draws them). Sizes in r from the sprite's centre
     // (the concept's town at r = 100 px): the hammer pivots at (0.7, -0.85) and taps twice in the first 60 %, spark bursts
