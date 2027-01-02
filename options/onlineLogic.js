@@ -1142,6 +1142,19 @@ let onlineGameOver = null
 // The open online game's round order as the last accepted board carries it (turnOrder, protocol doc 4.2; set by
 // SetupServerCommunicationLogic), [] without one: preTurnOrder (interface/nextTurnPause.js).
 let onlineTurnOrder = null
+// The nickname of a seat of the open online game (TASK-1986: seatNicknames of its last accepted board, protocol doc 4.2; set
+// by SetupServerCommunicationLogic): null without an account or from a server that sends no names.
+let onlineSeatNickname = null
+
+// What a seat is called (TASK-1986): its nickname in an online game, cut to maxWidth in font when they are given; else, and in
+// offline games and replays, 'Player N'.
+function seatName(index, font, maxWidth) {
+    const nickname = gameSettings.isOnline && onlineSeatNickname?.(index)
+    if (!nickname) return 'Player ' + index
+    if (!font) return nickname
+    mainCtx.font = font
+    return hubEllipsis(mainCtx, nickname, maxWidth)
+}
 
 // A server board (packed, as received) is terminal: a partial board's status, a co-op result, or fewer than two
 // competitive players with a town or a unit (stored boards drop killed entities; server/lobby/gameReplay.js isTerminalBoard).
@@ -1197,6 +1210,7 @@ function closeOnlineGameSocket() {
     onlineAiWin = null
     onlineGameOver = null
     onlineTurnOrder = null
+    onlineSeatNickname = null
     onlineActionStream()?.stop()
     onlinePauseStatus = 'running'
     delete window.kick
@@ -1309,7 +1323,7 @@ function SetupServerCommunicationLogic(gameID) {
         async kick(seat) {
             const ack = await onlineSession.kickPlayer(gameID, seat)
             if (socket !== onlineSocket) return
-            voteError = ack.ok ? `Player ${seat} removed` : `Kick rejected: ${ack.error}`
+            voteError = ack.ok ? `${seatName(seat)} removed` : `Kick rejected: ${ack.error}`
             renderPause()
         },
     }
@@ -1335,6 +1349,8 @@ function SetupServerCommunicationLogic(gameID) {
     }
     let playerClock = null
     let clockBoard = null
+    // Kept from a dropped connection to the next board: the old board is still on screen.
+    let seatNicknames = null
     const applyPlayerClock = () => {
         if (typeof timer === 'undefined' || !timer) return
         // A board can precede its clock checkpoint. Never let that gap, a menu
@@ -1350,6 +1366,7 @@ function SetupServerCommunicationLogic(gameID) {
     }
     const reconcileClockBoard = board => {
         clockBoard = {round: board.gameRound, playerIndex: board.whooseTurn}
+        seatNicknames = board.seatNicknames
         applyPlayerClock()
         renderPause()
     }
@@ -1470,6 +1487,7 @@ function SetupServerCommunicationLogic(gameID) {
         decline: () => { if (aiWinRound !== null) onlineAiWinDeclined.set(gameID, aiWinRound) },
     }
     on(socket, 'game:aiWinOffer', offer => { if (offer?.gameID === gameID) offerAiWin(offer) })
+    onlineSeatNickname = index => socket === onlineSocket && seatNicknames?.[index] || null
     onlineTurnOrder = () => socket === onlineSocket && acceptedBoard?.turnOrder || []
     onlineGameOver = () => socket === onlineSocket && !kicked && onlineBoardFinished(acceptedBoard)
     // Freezes the board and shows a panel with the message; returns the panel's button factory.

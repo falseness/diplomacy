@@ -112,14 +112,14 @@ class StatisticsInterface {
         return {r: parseInt(hex.slice(1, 3), 16), g: parseInt(hex.slice(3, 5), 16), b: parseInt(hex.slice(5, 7), 16)}
     }
     // A player's name in their colour, on a chip that keeps it readable: white for a dark colour, black for a light
-    // one (whichever contrasts more; one of them always reaches 4.5:1).
-    playerChip(index, font, size) {
+    // one (whichever contrasts more; one of them always reaches 4.5:1). The chip is at most maxWidth wide (flowPause pads it).
+    playerChip(index, font, size, maxWidth) {
         const player = players[index]
         const color = player ? player.hexColor : PAUSE_LOOK.text
         const rgb = StatisticsInterface.rgb(color)
         const fill = StatisticsInterface.contrast(rgb, StatisticsInterface.rgb('#ffffff')) >=
             StatisticsInterface.contrast(rgb, StatisticsInterface.rgb(PAUSE_LOOK.darkChip)) ? '#ffffff' : PAUSE_LOOK.darkChip
-        return {text: 'Player ' + index, color, font, size, chip: {fill, stroke: color}, player: index}
+        return {text: seatName(index, font, maxWidth - size * 0.9), color, font, size, chip: {fill, stroke: color}, player: index}
     }
     get pauseButtonHeight() {
         return Math.max(28, HEIGHT * 0.06)
@@ -253,8 +253,8 @@ class StatisticsInterface {
         const status = !row ? [plain(state.status, PAUSE_LOOK.muted)] : [plain(titles[row.status], PAUSE_LOOK.text, 'bold'),
             sep, plain(`${row.phase === 'resume' ? 'Resume' : 'Pause'} votes ${row.consent.length}/${row.required.length}`),
             sep, ...(state.remaining.length ? [plain('Waiting for'), ...state.remaining.map(index =>
-                ({...this.playerChip(index, font(size, 'bold'), size), join: true}))] : [plain('All players voted')])]
-        const errorColor = /rejected/i.test(state.error) ? PAUSE_LOOK.error : PAUSE_LOOK.text
+                ({...this.playerChip(index, font(size, 'bold'), size, maxWidth), join: true}))] : [plain('All players voted')])]
+        const errorColor = /rejected:/i.test(state.error) ? PAUSE_LOOK.error : PAUSE_LOOK.text
         const meta = state.voteLabel && !state.voteEnabled && state.voteReason ? [plain(state.voteReason, PAUSE_LOOK.muted)] : []
         const lineText = tokens => tokens.map(token => token.text).join(' ')
         this.pauseTexts = {status: lineText(status), error: state.error, meta: lineText(meta)}
@@ -426,8 +426,8 @@ class StatisticsInterface {
         this.background.height = this.height
     }
     // A column's title: a co-op game's demon slot is no player (TASK-1867).
-    static playerTitle(index) {
-        return gameSettings.coop && index === gameSettings.coop.demonSlot ? 'Demons' : 'Player ' + index
+    static playerTitle(index, font, maxWidth) {
+        return gameSettings.coop && index === gameSettings.coop.demonSlot ? 'Demons' : seatName(index, font, maxWidth)
     }
     updatePlayersInfo() {
         let w = this.playerInfoWidth
@@ -476,12 +476,13 @@ class StatisticsInterface {
             this.playersInfo.push({
                 rect: new Rect(x, y, this.playerInfoWidth, this.playerInfoHeight),
                 textPlayer: new Text(x + w / 2, y + textMargin, 
-                    h * 0.2, StatisticsInterface.playerTitle(i), players[i].hexColor),
+                    h * 0.2, '', players[i].hexColor),
                 text: new Text(x + textIndent, y + textMargin * 2.5, 
                     h * 0.15, text, textColor, 'left')
             })
-            // Each label fits its column.
+            // Each label fits its column: a nickname is cut (TASK-1986), the others are shrunk.
             const info = this.playersInfo[this.playersInfo.length - 1]
+            info.textPlayer.text = StatisticsInterface.playerTitle(i, info.textPlayer.font(), w * 0.88)
             for (const label of [info.textPlayer, info.text]) {
                 const room = label === info.text ? w - textIndent - w * 0.04 : w * 0.88
                 if (label.width > room) label.fontSize *= room / label.width
@@ -694,7 +695,8 @@ class OnlineResultInterface {
         }
         const alive = players.map((player, index) => index).filter(index => index > 0 && !players[index].isLost)
         const winner = hiddenInfo ? hiddenGameStatus().winner : alive.length === 1 ? alive[0] : null
-        const wins = winner !== null && winner !== undefined ? `Player ${winner} wins` : ''
+        const wins = winner !== null && winner !== undefined ?
+            seatName(winner, this.subtitle.font(), this.panel.width * 0.8) + ' wins' : ''
         if (winner === whooseTurn) return ['Victory', wins]
         if (players[whooseTurn]?.isLost) return ['Defeat', wins]
         return ['Game over', wins]
