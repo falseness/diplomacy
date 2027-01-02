@@ -34,8 +34,11 @@
 // TASK-1995: offline Player.crisisPenalty queues it (unpaid) for the turn player's army and for an AI's units the viewer
 // sees; an AI's in fog when the view opens are dropped (prune). A unit made on or moved onto such a cell is seen at once: the
 // dead one's picture is not drawn over it, only its dust.
+// TASK-1996: online the server has played the turn start: the units that stood on the board shown before the own turn's board
+// get it (armyBefore / armyAfter, options/onlineLogic.js receiveBoard).
 // API: play(event), draw(ctx, now), isActive(), clear(), now(); the hooks call before(slot) / after(snapshot), healed(player),
-// unpaid(player), endTurn(), setViewer(slot), remoteBefore(records) / remoteAfter(snapshot) and prune().
+// unpaid(player), endTurn(), setViewer(slot), remoteBefore(records) / remoteAfter(snapshot),
+// armyBefore(slot) / armyAfter(units, slot) and prune().
 // Removing this file and its guarded calls leaves the game as it was.
 class HealFx {
     // Most effects queued (a bound on memory): a new one drops the oldest.
@@ -238,6 +241,24 @@ class HealFx {
             }
         }
         return n
+    }
+    // slot's units still standing before an online board of its turn start is loaded, with their pictures; null when off.
+    armyBefore(slot) {
+        if (!this.enabled() || typeof players === 'undefined' || !players[slot] || typeof grid === 'undefined' || !grid)
+            return null
+        return players[slot].units.filter(unit => !unit.killed).map(unit =>
+            ({entity: unit, coord: {x: unit.coord.x, y: unit.coord.y}, kind: 'unpaid', sprite: this.imageOf(unit)}))
+    }
+    // After the load (which cleared the effects): no unit and no gold left is an army that was not paid (Player.crisisPenalty):
+    // an 'unpaid' effect for each of them.
+    armyAfter(units, slot) {
+        const player = players[slot]
+        if (!units || !player || player.gold !== 0 || player.units.some(unit => !unit.killed))
+            return 0
+        // (a unit's owner is its cell's, and in fog the new board no longer knows that cell: the picture needs it)
+        for (const {entity} of units)
+            Object.defineProperty(entity, 'playerColor', {value: slot})
+        return units.filter(event => this.play(event)).length
     }
     // event: {entity, coord, kind 'unit' | 'building', amount, from (hp before), sprite}, or {entity, coord, kind 'unpaid',
     // sprite} for a unit that dies unpaid (played before or after its kill). Its clock starts on the first frame

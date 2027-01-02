@@ -1640,8 +1640,13 @@ function SetupServerCommunicationLogic(gameID) {
             gameEvent.removeSelection()
             gameEvent.hideAll()
         }
+        // TASK-1996: the board of a new own turn: an army that could not be paid is gone from it and turns to dust once the
+        // pre-turn screen is closed (UI only, render/healFx.js). Not on a first board (a reload, a reconnect) or at the end.
+        const army = typeof healFx !== 'undefined' && active && acceptedBoard && board.whooseTurn === whooseTurn &&
+            board.turnIdentity !== acceptedBoard.turnIdentity && !onlineBoardFinished(board) ? healFx.armyBefore(whooseTurn) : null
         const facingLeft = grid ? onlineFacing.take(gameID) : []
         loadFromJson(JSON.stringify(board))
+        if (army) healFx.armyAfter(army, whooseTurn)
         if (grid) onlineFacing.putBack(gameID, facingLeft)
         reconcileClockBoard(board)
         onlineObservation.acceptBoard(board)
