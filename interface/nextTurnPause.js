@@ -20,6 +20,54 @@ function mutedColor(hex, brightness, saturation) {
     const grey = 0.213 * rgb[0] + 0.715 * rgb[1] + 0.072 * rgb[2]
     return `rgb(${rgb.map(c => Math.round(Math.max(0, Math.min(255, grey + (c - grey) * saturation)))).join(', ')})`
 }
+// A parchment sheet of unit u with a button's warm glow on it.
+function drawParchmentSheet(ctx, {x, y, width, height}, button, u) {
+    ctx.save()
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.6)'
+    ctx.shadowBlur = 4 * u
+    ctx.shadowOffsetY = u
+    const fill = ctx.createLinearGradient(0, y, 0, y + height)
+    fill.addColorStop(0, '#d9c9a4')
+    fill.addColorStop(1, '#c9b68b')
+    roundedRectPath(ctx, x, y, width, height, 1.6 * u)
+    ctx.fillStyle = fill
+    ctx.fill()
+    ctx.shadowColor = 'transparent'
+    ctx.lineWidth = Math.max(1.5, 0.25 * u)
+    ctx.strokeStyle = 'rgba(139, 101, 40, 0.6)'
+    ctx.stroke()
+    // The button's warm glow, under the texts.
+    const cx = button.x + button.width / 2, cy = button.y + button.height / 2
+    const halo = ctx.createRadialGradient(cx, cy, 0.2 * button.width, cx, cy, 0.85 * button.width)
+    halo.addColorStop(0, 'rgba(255, 190, 90, 0.5)')
+    halo.addColorStop(1, 'rgba(255, 190, 90, 0)')
+    ctx.clip()
+    ctx.fillStyle = halo
+    ctx.fillRect(x, y, width, height)
+    ctx.restore()
+}
+// A title ribbon in the given colour, muted: a band with two notched tails.
+function drawRibbonBand(ctx, {x, y, width, height}, color, u) {
+    const drop = 1.2 * u
+    ctx.save()
+    ctx.globalAlpha = 0.8
+    ctx.fillStyle = mutedColor(color, 0.45, 0.7)
+    for (const [edge, side] of [[x, -1], [x + width, 1]]) {
+        const outer = edge + side * 2.6 * u, inner = edge - side * 1.6 * u
+        tracePolygon(ctx, [{x: outer, y: y + drop}, {x: inner, y: y + drop}, {x: inner, y: y + height + drop},
+            {x: outer, y: y + height + drop}, {x: edge + side * 1.1 * u, y: y + height / 2 + drop}])
+        ctx.fill()
+    }
+    ctx.globalAlpha = 1
+    ctx.fillStyle = mutedColor(color, 0.78, 0.75)
+    ctx.fillRect(x, y, width, height)
+    const shade = ctx.createLinearGradient(0, y, 0, y + height)
+    shade.addColorStop(0, 'rgba(255, 255, 255, 0.18)')
+    shade.addColorStop(1, 'rgba(0, 0, 0, 0.15)')
+    ctx.fillStyle = shade
+    ctx.fillRect(x, y, width, height)
+    ctx.restore()
+}
 // The screen between two turns (TASK-1948, concept E6): a muted parchment sheet with a ribbon in the seat's colour, a
 // stats row (round, gold formula, time), the round's turn order (TASK-1949) and a gold 'Start turn' button, its only bright
 // element. A click anywhere (or Enter) starts the turn. Under it lies the board, blurred and dark (TASK-1950), which also hides
@@ -172,50 +220,12 @@ class NextTurnPauseInterface {
         ctx.restore()
     }
     drawSheet(ctx) {
-        const {x, y, width, height} = this.sheet, u = this.unit
-        ctx.save()
-        ctx.shadowColor = 'rgba(0, 0, 0, 0.6)'
-        ctx.shadowBlur = 4 * u
-        ctx.shadowOffsetY = u
-        const fill = ctx.createLinearGradient(0, y, 0, y + height)
-        fill.addColorStop(0, '#d9c9a4')
-        fill.addColorStop(1, '#c9b68b')
-        roundedRectPath(ctx, x, y, width, height, 1.6 * u)
-        ctx.fillStyle = fill
-        ctx.fill()
-        ctx.shadowColor = 'transparent'
-        ctx.lineWidth = Math.max(1.5, 0.25 * u)
-        ctx.strokeStyle = 'rgba(139, 101, 40, 0.6)'
-        ctx.stroke()
-        // The button's warm glow, under the texts.
-        const button = this.button, cx = button.x + button.width / 2, cy = button.y + button.height / 2
-        const halo = ctx.createRadialGradient(cx, cy, 0.2 * button.width, cx, cy, 0.85 * button.width)
-        halo.addColorStop(0, 'rgba(255, 190, 90, 0.5)')
-        halo.addColorStop(1, 'rgba(255, 190, 90, 0)')
-        ctx.clip()
-        ctx.fillStyle = halo
-        ctx.fillRect(x, y, width, height)
-        ctx.restore()
+        drawParchmentSheet(ctx, this.sheet, this.button, this.unit)
     }
     drawRibbon(ctx) {
-        const {x, y, width, height} = this.ribbon, u = this.unit, drop = 1.2 * u
+        const {x, y, width, height} = this.ribbon, u = this.unit
+        drawRibbonBand(ctx, this.ribbon, this.seat.color, u)
         ctx.save()
-        ctx.globalAlpha = 0.8
-        ctx.fillStyle = mutedColor(this.seat.color, 0.45, 0.7)
-        for (const [edge, side] of [[x, -1], [x + width, 1]]) {
-            const outer = edge + side * 2.6 * u, inner = edge - side * 1.6 * u
-            tracePolygon(ctx, [{x: outer, y: y + drop}, {x: inner, y: y + drop}, {x: inner, y: y + height + drop},
-                {x: outer, y: y + height + drop}, {x: edge + side * 1.1 * u, y: y + height / 2 + drop}])
-            ctx.fill()
-        }
-        ctx.globalAlpha = 1
-        ctx.fillStyle = mutedColor(this.seat.color, 0.78, 0.75)
-        ctx.fillRect(x, y, width, height)
-        const shade = ctx.createLinearGradient(0, y, 0, y + height)
-        shade.addColorStop(0, 'rgba(255, 255, 255, 0.18)')
-        shade.addColorStop(1, 'rgba(0, 0, 0, 0.15)')
-        ctx.fillStyle = shade
-        ctx.fillRect(x, y, width, height)
         this.drawMedallion(ctx, this.seat.index, this.seat.color, x + 0.2 * u + 0.6 * height, y + height / 2, 0.58 * height)
         this.drawText(ctx, 'Your turn', WIDTH / 2 + 0.6 * height, y + 0.54 * height, this.font(0.56 * height), '#fbf3e0', 'center')
         ctx.restore()

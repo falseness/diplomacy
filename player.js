@@ -161,6 +161,15 @@ class Player {
 
         return income
     }
+    // TASK-1991: what the next turn start (nextTurn) does to an army this human cannot pay: {gold, income, total, units},
+    // total < 0 the gold it comes to, units those that die of it (crisisPenalty). Null when no unit dies. A goldmine's
+    // first round pays nothing (correctGoldminesIncome), so today's income is the next turn start's.
+    get unpaidArmy() {
+        if (this.constructor !== Player)
+            return null
+        const gold = this.gold, income = this.income, total = gold + income
+        return total < 0 && this.units.length ? {gold, income, total, units: [...this.units]} : null
+    }
     correctGoldminesIncome() {
         for (let i = 0; i < goldmines.length; ++i) {
             let g = goldmines[i]

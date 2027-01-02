@@ -1,7 +1,7 @@
 {
   "format": 1,
   "algorithm": "sha256(path NUL bytes NUL ...)",
-  "rulesVersion": "bdc3b987c4536bf144f5152a7427f92b67c1eaba80182eb50c44907fcd9f0af5",
+  "rulesVersion": "bf1539164bba26097f1610a75afd7ee81637255be706ce8ab4acc587f70e78ca",
   "scripts": [
     {
       "path": "options/assert.js",
@@ -150,8 +150,8 @@
     },
     {
       "path": "render/draw.js",
-      "sha256": "842849b31a16aa3dc2c2ff70cf2431c562c9202a6ec3dd0fbddebfb5bea8bc22",
-      "bytes": 116891
+      "sha256": "9738c73d76cdb7473a27e9f5caa7e56a36085ace289882ddd8e34837f8c84d32",
+      "bytes": 116974
     },
     {
       "path": "interface/entityinterface.js",
@@ -175,8 +175,8 @@
     },
     {
       "path": "interface/nextTurnPause.js",
-      "sha256": "0624bf1a36148b5c603640dca0a169982d3ec4a3224c745b42fddb17c659d31d",
-      "bytes": 22736
+      "sha256": "23d955ac34cabdfc9c24f7529528e76d4aaea12315fea6397a818111e0280620",
+      "bytes": 22923
     },
     {
       "path": "sprites/sprite.js",
@@ -280,8 +280,8 @@
     },
     {
       "path": "events/events.js",
-      "sha256": "3debb0cfd9502d678076a2d65d2de76eaa5feaed0ebe08cd7aeb09f8599d5155",
-      "bytes": 30466
+      "sha256": "940c7bad2fc10d4bb989e674568fa1545d8a3c4d2f4786e22c1c8ceda42afbc4",
+      "bytes": 31037
     },
     {
       "path": "options/onlineHubRows.js",
@@ -500,8 +500,8 @@
     },
     {
       "path": "player.js",
-      "sha256": "1cf30d7f5c5ab735a33e9a72b6dcbe9e6d3d3375661b6ee1a91b78546ea226ec",
-      "bytes": 24073
+      "sha256": "55dc6f6f0c4b5bff6fcd867fd3a209c7503555cad10112f13f9175ee8ca3c32e",
+      "bytes": 24689
     },
     {
       "path": "ai/players.js",
@@ -510,8 +510,8 @@
     },
     {
       "path": "nextTurn.js",
-      "sha256": "12bb3e6be12b08404cf69421a61d803f75b23a53d28d106d4d66f62a8cf6ac75",
-      "bytes": 11594
+      "sha256": "b9483f3c10e6f7fe82e75419d2de33a9449af47c7282291ecd6ee4b2fbdc8bb1",
+      "bytes": 11936
     },
     {
       "path": "managers.js",

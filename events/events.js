@@ -65,9 +65,13 @@ function getGameTouches(event) {
     const game = touches.filter(touch => !buttonTouchIds.has(touch.identifier))
     return game.length || touches.length != 1 ? game : touches
 }
-// The tutorial pause menu is shown: the board, the camera and the game keys wait (only clicks reach the menu).
+// The tutorial pause menu or the question before a turn's end (TASK-1991) is shown: the board, the camera and the game
+// keys wait (only clicks reach it).
 function isGamePaused() {
-    return typeof tutorialPauseInterface != 'undefined' && tutorialPauseInterface.visible
+    return isArmyPayAsked() || typeof tutorialPauseInterface != 'undefined' && tutorialPauseInterface.visible
+}
+function isArmyPayAsked() {
+    return typeof armyPayQuestion != 'undefined' && armyPayQuestion.visible
 }
 function touchstart(event) {
     event.stopPropagation()
@@ -106,6 +110,10 @@ function touchend(event) {
 }
 function keydown(event) {
     saveManager.flush?.()
+    if (isArmyPayAsked()) {
+        armyPayQuestion.key(event.keyCode)
+        return
+    }
     // Escape still toggles debug; every other key waits for Resume.
     if (isGamePaused() && event.keyCode != Events.kEscapeKeycode)
         return
@@ -386,6 +394,8 @@ class Events {
                     return
                 if (isShiftPressed) {
                     // Separate presses end turns back-to-back: no 1-second guard, unlike the mouse button.
+                    if (typeof armyPayQuestion !== 'undefined' && armyPayQuestion.ask())
+                        return
                     nextTurnPauseInterface.hideButDontUpdateTimer()
                     nextTurn()
                     return
@@ -398,8 +408,8 @@ class Events {
                 if (nextTurnButton.highlightButton) {
                     if (nextTurnButton.unactive)
                         return
-                    nextTurn()
-                    nextTurnButton.deactivate()
+                    if (endTurnByHand())
+                        nextTurnButton.deactivate()
                     return
                 }
 
@@ -550,6 +560,11 @@ class Events {
         // TASK-1495: a click during a playback of AI turns skips it (the computed board at once).
         if (typeof turnPlaybackView !== 'undefined' && turnPlaybackView.skip())
             return
+        // TASK-1991: the question before a turn's end takes every click.
+        if (isArmyPayAsked()) {
+            armyPayQuestion.click(pos)
+            return
+        }
         // TASK-1722: while the tutorial tip offer (TASK-1772: or the restart question) is up only its buttons answer; other clicks are swallowed (render/draw.js).
         if (typeof tutorialTipOfferClick === 'function' && tutorialTipOfferClick(pos))
             return

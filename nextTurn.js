@@ -228,6 +228,15 @@ function nextTurn() {
     }
 }
 
+// The player's own end of turn (the button, Enter): asks first when the army would die of unpaid wages (TASK-1991,
+// interface/armyPayQuestion.js). Returns whether the turn ended.
+function endTurnByHand() {
+    if (typeof armyPayQuestion !== 'undefined' && armyPayQuestion.ask())
+        return false
+    nextTurn()
+    return true
+}
+
 // in case of online game we use this function in the beggining of our turn
 let startTurn = offlineNextTurn;
 
@@ -315,5 +324,5 @@ let nextTurnButton = new gameLogicButtons(
     new TriangleImage({ x: NaN, y: NaN }, 'white', nextTurnButtonSize, 'black', 0.005 * HEIGHT, 1.0),
     new Rect(WIDTH - nextTurnButtonSize * 1.05, HEIGHT - nextTurnButtonSize * 1.05,
         nextTurnButtonSize, nextTurnButtonSize),
-    nextTurn
+    endTurnByHand
 )
