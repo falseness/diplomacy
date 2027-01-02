@@ -119,46 +119,10 @@ class ArmyPayQuestion {
             const image = grid.getEntityBodyImage(unit)
             if (image)
                 ctx.drawImage(image, centre(i) - size / 2, top, size, size)
-            this.drawSkull(ctx, centre(i) + 1.55 * u, top + 4.5 * u, 2.1 * u)
+            drawSkull(ctx, centre(i) + 1.55 * u, top + 4.5 * u, 2.1 * u)
         })
         if (shown < units.length)
             this.text(ctx, `+${units.length - shown}`, centre(shown), top + size / 2, 2.6 * u, ArmyPayQuestion.DEBT)
-    }
-    // A skull of the given height around (x, y).
-    drawSkull(ctx, x, y, height) {
-        const ink = '#1a0f06'
-        ctx.save()
-        ctx.translate(x, y)
-        ctx.scale(height, height)
-        ctx.lineJoin = 'round'
-        ctx.lineWidth = 0.13
-        ctx.strokeStyle = ink
-        ctx.fillStyle = '#f6ecd6'
-        ctx.beginPath()
-        ctx.moveTo(-0.24, 0.48)
-        ctx.lineTo(-0.24, 0.26)
-        ctx.bezierCurveTo(-0.56, 0.16, -0.55, -0.5, 0, -0.5)
-        ctx.bezierCurveTo(0.55, -0.5, 0.56, 0.16, 0.24, 0.26)
-        ctx.lineTo(0.24, 0.48)
-        ctx.closePath()
-        ctx.stroke()
-        ctx.fill()
-        ctx.fillStyle = ink
-        for (const side of [-1, 1]) {
-            ctx.beginPath()
-            ctx.ellipse(side * 0.19, -0.06, 0.125, 0.145, 0, 0, 2 * Math.PI)
-            ctx.fill()
-        }
-        tracePolygon(ctx, [{x: 0, y: 0.08}, {x: -0.06, y: 0.2}, {x: 0.06, y: 0.2}])
-        ctx.fill()
-        ctx.lineWidth = 0.045
-        ctx.beginPath()
-        for (const tooth of [-0.1, 0, 0.1]) {
-            ctx.moveTo(tooth, 0.32)
-            ctx.lineTo(tooth, 0.46)
-        }
-        ctx.stroke()
-        ctx.restore()
     }
     draw(ctx) {
         if (!this.visible)

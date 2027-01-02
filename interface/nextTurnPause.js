@@ -68,13 +68,51 @@ function drawRibbonBand(ctx, {x, y, width, height}, color, u) {
     ctx.fillRect(x, y, width, height)
     ctx.restore()
 }
+// A skull of the given height around (x, y).
+function drawSkull(ctx, x, y, height) {
+    const ink = '#1a0f06'
+    ctx.save()
+    ctx.translate(x, y)
+    ctx.scale(height, height)
+    ctx.lineJoin = 'round'
+    ctx.lineWidth = 0.13
+    ctx.strokeStyle = ink
+    ctx.fillStyle = '#f6ecd6'
+    ctx.beginPath()
+    ctx.moveTo(-0.24, 0.48)
+    ctx.lineTo(-0.24, 0.26)
+    ctx.bezierCurveTo(-0.56, 0.16, -0.55, -0.5, 0, -0.5)
+    ctx.bezierCurveTo(0.55, -0.5, 0.56, 0.16, 0.24, 0.26)
+    ctx.lineTo(0.24, 0.48)
+    ctx.closePath()
+    ctx.stroke()
+    ctx.fill()
+    ctx.fillStyle = ink
+    for (const side of [-1, 1]) {
+        ctx.beginPath()
+        ctx.ellipse(side * 0.19, -0.06, 0.125, 0.145, 0, 0, 2 * Math.PI)
+        ctx.fill()
+    }
+    tracePolygon(ctx, [{x: 0, y: 0.08}, {x: -0.06, y: 0.2}, {x: 0.06, y: 0.2}])
+    ctx.fill()
+    ctx.lineWidth = 0.045
+    ctx.beginPath()
+    for (const tooth of [-0.1, 0, 0.1]) {
+        ctx.moveTo(tooth, 0.32)
+        ctx.lineTo(tooth, 0.46)
+    }
+    ctx.stroke()
+    ctx.restore()
+}
 // The screen between two turns (TASK-1948, concept E6): a muted parchment sheet with a ribbon in the seat's colour, a
-// stats row (round, gold formula, time), the round's turn order (TASK-1949) and a gold 'Start turn' button, its only bright
-// element. A click anywhere (or Enter) starts the turn. Under it lies the board, blurred and dark (TASK-1950), which also hides
-// the next seat's units and towns from the others at a hot seat.
+// stats row (round, gold formula, time), a red line when the army cannot be paid next turn (TASK-1992), the round's turn
+// order (TASK-1949) and a gold 'Start turn' button, its only bright element. A click anywhere (or Enter) starts the turn.
+// Under it lies the board, blurred and dark (TASK-1950), which also hides the next seat's units and towns from the others
+// at a hot seat.
 class NextTurnPauseInterface {
     static INK = '#5a3e16'
     static BUTTON_INK = '#3a1f04'
+    static DEBT = '#a31616'
     static BACKDROP_MS = 1000       // the board's picture is taken again this often (late images, other seats' moves)
     #visible = false
     // The blurred board, a pixel per hub unit, and when it was taken (null: not since the screen opened).
@@ -82,6 +120,7 @@ class NextTurnPauseInterface {
     #takenAt = null
     constructor() {
         this.goldFormula = null
+        this.debt = 0           // the gold the army's pay is short of next turn, 0: no warning
         this.seat = {index: 0, color: '#000000'}
         this.roundText = ''
         this.timeInfo = {textString: ''}
@@ -93,9 +132,10 @@ class NextTurnPauseInterface {
         const u = this.unit = Math.min(WIDTH / 100, HEIGHT / 62), wide = WIDTH / HEIGHT > 1.75
         const order = this.visible ? preTurnOrder() : [], groups = order.length
         const ribbon = (wide ? 6.4 : 6) * u, stats = (wide ? 5 : 5.2) * u, top = (wide ? 4 : 4.5) * u
+        const debt = this.debt ? 5.2 * u : 0        // the warning's line under the stats
         const button = (wide ? 5.4 : 6.2) * u, row = (wide ? 6.2 : 7) * u
         const width = wide ? 0.8 * WIDTH : Math.min(0.62 * WIDTH, 76 * u) * (gameSettings.isOnline ? 1.25 : 1)
-        const height = Math.min(0.96 * HEIGHT, 2 * u + ribbon + stats + top + groups * row + 2.5 * u + button + 2.2 * u)
+        const height = Math.min(0.96 * HEIGHT, 2 * u + ribbon + stats + debt + top + groups * row + 2.5 * u + button + 2.2 * u)
         const x = (WIDTH - width) / 2, y = (HEIGHT - height) / 2
         this.sheet = {x, y, width, height}
         const ribbonWidth = Math.min(0.5 * width, 40 * u)
@@ -103,7 +143,8 @@ class NextTurnPauseInterface {
         this.statsY = this.ribbon.y + ribbon + stats
         const buttonWidth = (wide ? 24 : 28) * u
         this.button = {x: (WIDTH - buttonWidth) / 2, y: y + height - 2.2 * u - button, width: buttonWidth, height: button}
-        const rowsTop = this.statsY + top
+        this.debtY = this.statsY + debt
+        const rowsTop = this.debtY + top
         this.layoutRows(order, rowsTop, groups ? Math.min(row, (this.button.y - 2.5 * u - rowsTop) / groups) : 0)
     }
     // The turn order's rows: a groove per group and its seats' medallions ({x, y, r}) in step columns, the same in every
@@ -132,12 +173,17 @@ class NextTurnPauseInterface {
             this.seat = {index: whooseTurn, color: players[whooseTurn].hexColor}
             this.timeInfo.textString = timer.timerText
             this.goldFormula = parseGoldFormula(goldFormulaText(players[whooseTurn].gold, players[whooseTurn].income))
+            this.debt = this.hidesDebt ? 0 : -(players[whooseTurn].unpaidArmy?.total ?? 0)
             this.roundText = 'Round ' + gameRound
         }
         else {
             timer.updateLastPause()
             nextTurnButton.deactivate()
         }
+    }
+    // Under fog the others at a hot seat must not learn the seat's gold.
+    get hidesDebt() {
+        return isFogOfWar && !gameSettings.isOnline && preTurnOrder().some(({seats}) => seats.length > 1)
     }
     hideButDontUpdateTimer() {
         this.#visible = false
@@ -341,6 +387,19 @@ class NextTurnPauseInterface {
             items.splice(1, 0, {width: 1.2 * f + goldFormulaWidth(ctx, this.goldFormula, f), draw: x => this.drawGold(ctx, x, y, f)})
         return {items, gap, width: items.reduce((sum, item) => sum + item.width, gap * (items.length - 1))}
     }
+    // The skull and the warning, centred together; smaller when they are wider than the sheet.
+    drawDebt(ctx) {
+        if (!this.debt)
+            return
+        const text = `You can't pay your army next turn: ${this.debt} gold short`, family = MENU_TITLE_FONT_FAMILY
+        ctx.save()
+        ctx.font = `800 ${2.1 * this.unit}px ${family}`
+        const textWidth = ctx.measureText(text).width, k = Math.min(1, (this.sheet.width - 6 * this.unit) / (textWidth + 4.2 * this.unit))
+        const u = k * this.unit, x = (WIDTH - k * textWidth - 4.2 * u) / 2
+        drawSkull(ctx, x + 1.7 * u, this.debtY - 0.1 * u, 3.4 * u)
+        this.drawText(ctx, text, x + 4.2 * u, this.debtY, `800 ${2.1 * u}px ${family}`, NextTurnPauseInterface.DEBT)
+        ctx.restore()
+    }
     // The round's turn order: seats of a group play one after another, left to right; the groups play in parallel.
     drawOrder(ctx) {
         for (const row of this.rows) {
@@ -493,6 +552,7 @@ class NextTurnPauseInterface {
         this.drawSheet(ctx)
         this.drawRibbon(ctx)
         this.drawStats(ctx)
+        this.drawDebt(ctx)
         this.drawOrder(ctx)
         this.drawButton(ctx)
     }
