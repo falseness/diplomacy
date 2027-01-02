@@ -112,8 +112,9 @@ const withText = row => ({...row, text: hubRowText(row)})
 // your games (the urgent ones first, least time left first, then the others in the ack's newest-first order), the
 // finished games (game:myFinished, newest first), then the open lobbies. While a live row exists the lobbies without
 // away pause have blocked: true, as the server refuses to let me join them (ALREADY_IN_LIVE_GAME); my own lobby is
-// not blocked, I can always return to it. clockAt: when the ack arrived.
-function buildHubRows(list, finishedGames = [], clockAt = hubNow()) {
+// not blocked, I can always return to it. clockAt: when the ack arrived. finishedState: until game:myFinished has answered
+// ('loading', 'failed') the 'finished' heading carries it as its state and has no 'no finished games' under it.
+function buildHubRows(list, finishedGames = [], clockAt = hubNow(), finishedState = 'loaded') {
     const myGames = list?.myGames || [], lobbies = list?.lobbies || [], finished = finishedGames || []
     const rows = []
     const myLobbyId = list?.myLobbyId || null
@@ -132,7 +133,8 @@ function buildHubRows(list, finishedGames = [], clockAt = hubNow()) {
     if (!myGames.length) empty('no games')
     rows.push(...urgent, ...gameRows.filter(row => !row.urgent))
     header('finished')
-    if (!finished.length) empty('no finished games')
+    if (finishedState !== 'loaded') rows[rows.length - 1].state = finishedState
+    else if (!finished.length) empty('no finished games')
     for (const game of finished) rows.push(hubFinishedRow(game))
     header('lobbies')
     if (!lobbies.length) empty('no open lobbies')
@@ -261,14 +263,17 @@ class HubPanelScroll {
 
 // Requests lobby:list and game:myFinished while active and again on every lobby:listChanged push.
 // session: {connect() -> socket with on(), request(event, payload) -> ack promise, myFinishedGames() -> ack promise}.
+// onFailed: the first lobby:list failed, there are no rows to show.
 class HubListFeed {
-    constructor(session, onRows) {
+    constructor(session, onRows, onFailed = () => {}) {
         this.session = session
         this.onRows = onRows
+        this.onFailed = onFailed
         this.active = false
         this.socket = null
         this.sequence = 0
         this.finished = []
+        this.forgetRows()
     }
     start() {
         this.active = true
@@ -282,27 +287,48 @@ class HubListFeed {
     stop() {
         this.active = false
     }
+    // The hub was entered with empty lists: the next answers are first ones. The last finished games are kept and shown
+    // with the next list; without any the section is loading again.
+    forgetRows() {
+        // The lobby:list ack on screen and when it arrived.
+        this.shown = null
+        this.finishedState = this.finished.length ? 'loaded' : 'loading'
+    }
+    show() {
+        const {ack, at} = this.shown
+        const rows = buildHubRows(ack, this.finished, at, this.finishedState)
+        this.onRows(rows, ack)
+        return rows
+    }
     // Only the latest answers are shown; an error lobby:list ack keeps the current rows, an error game:myFinished
     // ack the last finished games. The rows follow the lobby:list ack at once and again when changed finished games
-    // arrive, so a slow game:myFinished never holds the list back.
+    // (or their first answer) arrive, so a slow game:myFinished never holds the list back.
     async refresh() {
         const sequence = ++this.sequence
         const current = () => this.active && sequence === this.sequence
         const list = this.session.request('lobby:list', {})
         const finished = this.session.myFinishedGames ? this.session.myFinishedGames()
             : this.session.request('game:myFinished', {})
-        let listAck = null, listAt
+        let listAnswered = false, finishedChanged = false
         finished.then(ack => {
-            if (!current() || !ack?.ok || JSON.stringify(ack.games) === JSON.stringify(this.finished)) return
-            this.finished = ack.games
-            if (listAck) this.onRows(buildHubRows(listAck, this.finished, listAt), listAck)
+            if (!current()) return
+            const state = ack?.ok ? 'loaded' : this.finishedState === 'loading' ? 'failed' : this.finishedState
+            const games = ack?.ok ? ack.games : this.finished
+            if (state === this.finishedState && JSON.stringify(games) === JSON.stringify(this.finished)) return
+            this.finishedState = state
+            this.finished = games
+            finishedChanged = true
+            if (listAnswered && this.shown) this.show()
         }, () => {})
         const ack = await list
-        if (!current() || !ack.ok) return null
-        listAck = ack
-        listAt = hubNow()
-        const rows = buildHubRows(ack, this.finished, listAt)
-        this.onRows(rows, ack)
-        return rows
+        if (!current()) return null
+        listAnswered = true
+        if (!ack.ok) {
+            if (!this.shown) this.onFailed()
+            else if (finishedChanged) this.show()
+            return null
+        }
+        this.shown = {ack, at: hubNow()}
+        return this.show()
     }
 }

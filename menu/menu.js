@@ -2016,6 +2016,8 @@ class HubPanel {
         this.title = title
         this.countText = countText
         this.countKind = countKind
+        // 'loading' until the server's first answer, 'failed' when that was an error: no rows and no count yet.
+        this.state = 'loaded'
         this.rows = []
         this.scroll = new HubPanelScroll()
         this.rect = new Rect(0, 0, 0, 0)
@@ -2030,6 +2032,10 @@ class HubPanel {
     static joinRect(r) {
         const u = hubUnit(), right = r.x + r.width - 1.1 * u
         return {x: right - 6.4 * u, y: r.y + r.height / 2 - 1.3 * u, width: 6.4 * u, height: 2.6 * u}
+    }
+    // A heading's count, or why there is none yet.
+    static countLabel(state, count) {
+        return {loading: 'loading…', failed: 'could not load'}[state] ?? count
     }
     static cardHeight(row) {
         return row.yourTurn || row.kind === 'finished' ? HubPanel.TALL_CARD : HubPanel.CARD
@@ -2111,7 +2117,8 @@ class HubPanel {
         this.rect.drawPlaque(ctx, theme.panel, 0.14 * u)
         const headingY = y + 2.2 * u
         const titleWidth = hubText(ctx, this.title, x + 1.4 * u, headingY, hubFont(2.1 * u, 800, true), theme.heading)
-        hubText(ctx, this.countText(this.count), x + 2.2 * u + titleWidth, headingY, hubFont(1.55 * u), theme.mutedText)
+        hubText(ctx, HubPanel.countLabel(this.state, this.countText(this.count)), x + 2.2 * u + titleWidth, headingY,
+            hubFont(1.55 * u), theme.mutedText)
         ctx.save()
         ctx.beginPath()
         ctx.rect(this.view.x, this.view.y, this.view.width, this.view.height)
@@ -2124,8 +2131,8 @@ class HubPanel {
                 const count = this.rows.filter(other => other.kind === 'finished').length
                 const width = hubText(ctx, 'Finished', r.x + 0.4 * u, r.y + 0.55 * r.height, hubFont(1.75 * u, 800, true),
                     theme.heading)
-                hubText(ctx, count === 1 ? '1 game' : `${count} games`, r.x + 1.2 * u + width, r.y + 0.55 * r.height,
-                    hubFont(1.5 * u), theme.mutedText)
+                hubText(ctx, HubPanel.countLabel(row.state, count === 1 ? '1 game' : `${count} games`), r.x + 1.2 * u + width,
+                    r.y + 0.55 * r.height, hubFont(1.5 * u), theme.mutedText)
             } else hubText(ctx, row.text, r.x + 0.4 * u, r.y + r.height / 2, hubFont(1.6 * u, 'italic 500'),
                 theme.disabled.text)
         }
@@ -2217,8 +2224,10 @@ class HubLists {
     get panels() {
         return [this.games, this.lobbies]
     }
-    setRows(rows) {
+    // state: 'loaded', or without rows 'loading' or 'failed' (HubPanel.state).
+    setRows(rows, state = 'loaded') {
         this.rows = rows
+        for (const panel of this.panels) panel.state = state
         const {myLobby, live, games, lobbies} = hubPanelRows(rows)
         this.myLobby = this.bar.row = myLobby
         this.live = live
@@ -2512,7 +2521,7 @@ class OnlineHubTree {
         if (this.account && this.notice && status.width > WIDTH * 0.96) status.fontSize *= WIDTH * 0.96 / status.width
     }
     startFeed() {
-        this.feed ||= new HubListFeed(onlineSession, rows => this.showRows(rows))
+        this.feed ||= new HubListFeed(onlineSession, rows => this.showRows(rows), () => this.list.setRows([], 'failed'))
         return this.feed.start()
     }
     // The feed's rows; the notice about a game (the forfeit message) goes once that game's finished row is listed.
@@ -2530,7 +2539,8 @@ class OnlineHubTree {
         this.layout()
     }
     enter() {
-        this.list.setRows([])
+        this.list.setRows([], 'loading')
+        this.feed?.forgetRows()
         this.setAccount(this.account)
     }
     leave() {
