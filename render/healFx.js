@@ -30,7 +30,7 @@
 // TASK-1994: kind 'unpaid' (concept S1): a unit that died because its army was not paid stands whole until its start, then
 // breaks from left to right into dust of its own colours that blows away to the right. It is dead and off the board, so it is
 // not in hidden and no check of its state ends it: its time does (prune). The units start one after another from the left
-// (startDust); none is skipped for maxDrawn: more units have fewer grains each (dustOf).
+// (startDust); none is skipped for maxDrawn: above dustUnits they have fewer grains each (dustOf).
 // TASK-1995: offline Player.crisisPenalty queues it (unpaid) for the turn player's army and for an AI's units the viewer
 // sees; an AI's in fog when the view opens are dropped (prune). A unit made on or moved onto such a cell is seen at once: the
 // dead one's picture is not drawn over it, only its dust.
@@ -46,6 +46,9 @@ class HealFx {
     maxEffects = 256
     // Most effects playing at once (the wave's cap): one due while that many play is skipped.
     maxDrawn = 16
+    // The most units of a dying army that break into all their grains (TASK-1998): a larger one has fewer and larger grains, in
+    // all no more than this many units have and fewer the larger it is (dustOf), drawn by colour (drawByColour).
+    dustUnits = 8
     // ms of the unit effect (the concept's unit part: 0.7 of its 1 s loop) and of the building repair.
     durations = {unit: 700, building: 900, unpaid: 1350}
     // The wave's start step: min(step, span / n) ms for n heals.
@@ -53,7 +56,7 @@ class HealFx {
     // The dust's wave: ms before its first unit, the most between two units and the most for all of them (the last ends at
     // lead + span + durations.unpaid = 2600 ms).
     dustWave = {lead: 200, step: 150, span: 1050}
-    // image -> {copy, px, n, colours}: its copy in main memory, the pixels and the colours of its n x n cells (dustSource).
+    // image -> {copy, px, n, round, colours}: its copy in main memory, the pixels and the colours of its n x n cells (dustSource).
     dustSources = new Map()
     // The last wave started (tests and evidence): its clock, heals started, step, heals skipped off screen.
     lastWave = null
@@ -75,6 +78,8 @@ class HealFx {
     // The dust (TASK-1994): a grain's flight as a part of its unit's time, and the colours it goes through.
     static DUST_FLIGHT = 0.45
     static DUST_SHADES = 5
+    // A big army's grain colours are rounded to multiples of this (of 255): few fill styles (drawByColour).
+    static DUST_COARSE = 16
     // Random numbers in (0, 1) that only depend on coord (a function giving the next one).
     static random(coord) {
         let seed = (coord.x * 7919 + coord.y * 104729 + 1) * 48271 % 2147483647
@@ -533,11 +538,17 @@ class HealFx {
                 this.drawUnitHeal(ctx, e, s, lod)
             ctx.restore()
         }
+        // (a big army's units get ready one in each frame, ahead of their start: several start in one frame)
+        const next = flying.find(([e]) => e.army > this.dustUnits && e.dust === undefined)?.[0]
+        if (next)
+            next.dust = this.dustOf(next, Math.abs(t.a))
         // (every unit's grains after all the pictures: over them, and one run of rectangles for the GPU's recorder)
         if (flying.length) {
             ctx.save()
+            const byColour = new Map()
             for (const [e, s] of flying)
-                this.drawGrains(ctx, e, s)
+                this.drawGrains(ctx, e, s, e.army > this.dustUnits ? byColour : null)
+            this.drawByColour(ctx, byColour)
             ctx.restore()
         }
     }
@@ -626,37 +637,62 @@ class HealFx {
                 ctx.drawImage(canvas, x0, y0)
         }
     }
-    drawGrains(ctx, e, s) {
+    // byColour: the grains are not drawn but put there, fill style -> [x, y, size, alpha, ...] (drawByColour).
+    drawGrains(ctx, e, s, byColour = null) {
         const dust = e.dust
         if (!dust || s <= 0)
             return
         const {cells, step} = dust, x0 = e.entity.pos.x, y0 = e.entity.pos.y, r = basis.r
-        for (let k = 0; k < dust.gone; ++k) {
+        // (the cells are in the order they leave: those whose flight is over come first)
+        while (dust.spent < dust.gone && (s - cells[dust.spent].leave) / HealFx.DUST_FLIGHT >= 1)
+            ++dust.spent
+        for (let k = dust.spent; k < dust.gone; ++k) {
             const c = cells[k], p = (s - c.leave) / HealFx.DUST_FLIGHT
             if (!c.colours || p >= 1)
                 continue
             const go = p * p * 0.6 + p * 0.4, size = step * (1 - 0.55 * p) * c.size
+            const colour = c.colours[Math.min(HealFx.DUST_SHADES - 1, Math.floor(p * HealFx.DUST_SHADES))]
+            const x = x0 + c.i * step + go * r * c.right + Math.sin(c.phase + p * 6) * 0.05 * r
+            const y = y0 + c.j * step - go * r * c.up + Math.sin(c.phase * 2 + p * 4) * 0.05 * r
+            if (byColour) {
+                const grains = byColour.get(colour)
+                if (grains)
+                    grains.push(x, y, size, 1 - p * p)
+                else
+                    byColour.set(colour, [x, y, size, 1 - p * p])
+                continue
+            }
             ctx.globalAlpha = 1 - p * p
-            ctx.fillStyle = c.colours[Math.min(HealFx.DUST_SHADES - 1, Math.floor(p * HealFx.DUST_SHADES))]
-            ctx.fillRect(x0 + c.i * step + go * r * c.right + Math.sin(c.phase + p * 6) * 0.05 * r,
-                y0 + c.j * step - go * r * c.up + Math.sin(c.phase * 2 + p * 4) * 0.05 * r, size, size)
+            ctx.fillStyle = colour
+            ctx.fillRect(x, y, size, size)
         }
     }
-    // An 'unpaid' effect's picture and its cells by leave time, made when it starts: n cells a side, at most 40 and no smaller
-    // than 2 device px, fewer in an army above maxDrawn so that all its grains are no more than those of maxDrawn units. The
-    // grains' randomness comes from the unit's cell: the same unit breaks the same way every time. Null without a picture.
+    // A big army's grains, one fill style after another: setting it for each grain is over half of a grain's cost.
+    drawByColour(ctx, byColour) {
+        for (const [colour, grains] of byColour) {
+            ctx.fillStyle = colour
+            for (let k = 0; k < grains.length; k += 4) {
+                ctx.globalAlpha = grains[k + 3]
+                ctx.fillRect(grains[k], grains[k + 1], grains[k + 2], grains[k + 2])
+            }
+        }
+    }
+    // An 'unpaid' effect's picture and its cells by leave time, made when it starts or shortly before: n cells a side, at most
+    // 40 and no smaller than 2 device px, fewer in an army above dustUnits: all its grains are no more than those of dustUnits
+    // units (at 40 units 0.6 of them). The grains' randomness comes from the unit's cell: the same unit breaks the same way every time. Null without a picture.
     dustOf(e, scale) {
         const source = this.dustSource(this.imageOf(e.entity) || e.sprite)
         if (!source)
             return null
         const image = source.copy
-        const fewer = Math.sqrt(Math.min(1, this.maxDrawn / e.army))
+        const fewer = Math.min(1, this.dustUnits / e.army) ** 0.65
         const n = Math.max(6, Math.round(fewer * Math.min(40, image.width * scale / 2)))
         const canvas = document.createElement('canvas')
         canvas.width = image.width
         canvas.height = image.height
         canvas.getContext('2d', {willReadFrequently: true}).drawImage(image, 0, 0)
-        const colours = this.dustCells(source, n), random = HealFx.random(e.coord), cells = []
+        const colours = this.dustCells(source, n, e.army > this.dustUnits ? HealFx.DUST_COARSE : 1)
+        const random = HealFx.random(e.coord), cells = []
         for (let j = 0; j < n; ++j)
             for (let i = 0; i < n; ++i) {
                 const front = 0.55 * (0.8 * i + 0.2 * (n - j)) / n + 0.3 * random() + 0.06 * Math.sin(9 * j / n)
@@ -668,7 +704,7 @@ class HealFx {
         for (const c of cells)
             c.leave = Math.max(0, Math.min(1, (c.leave - first) / (last - first || 1))) * (1 - HealFx.DUST_FLIGHT)
         cells.sort((a, b) => a.leave - b.leave)
-        return {canvas, cells, n, step: canvas.width / n, gone: 0}
+        return {canvas, cells, n, step: canvas.width / n, gone: 0, spent: 0}
     }
     // image's entry in dustSources, made on first use; null without a picture. Its pixels are read once, here: each
     // read waits for the GPU.
@@ -686,21 +722,22 @@ class HealFx {
             const px = g.getImageData(0, 0, copy.width, copy.height).data
             if (this.dustSources.size >= 16)
                 this.dustSources.clear()
-            this.dustSources.set(image, source = {copy, px, n: 0, colours: null})
+            this.dustSources.set(image, source = {copy, px, n: 0, round: 1, colours: null})
         }
         return source
     }
     // The colour at the middle of each of the picture's n x n cells, as the fill styles of a grain's flight (it darkens); null
-    // where the picture is empty.
-    dustCells(source, n) {
-        if (source.n !== n) {
+    // where the picture is empty. Each channel is rounded to a multiple of round.
+    dustCells(source, n, round) {
+        if (source.n !== n || source.round !== round) {
             const {px, copy: {width, height}} = source
             source.n = n
+            source.round = round
             source.colours = Array.from({length: n * n}, (_, k) => {
                 const o = 4 * (Math.floor((Math.floor(k / n) + 0.5) * height / n) * width + Math.floor((k % n + 0.5) * width / n))
                 return px[o + 3] < 60 ? null : Array.from({length: HealFx.DUST_SHADES}, (_, shade) => {
                     const m = Math.min(0.55, 0.8 * (shade + 0.5) / HealFx.DUST_SHADES)
-                    return `rgb(${[70, 52, 44].map((v, q) => Math.round(px[o + q] * (1 - m) + v * m)).join()})`
+                    return `rgb(${[70, 52, 44].map((v, q) => Math.min(255, round * Math.round((px[o + q] * (1 - m) + v * m) / round))).join()})`
                 })
             })
         }
