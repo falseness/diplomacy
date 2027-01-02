@@ -94,6 +94,8 @@ class Grid extends SpritesGroup {
         this.surfaceCacheInertUnits = undefined
         this.surfaceCacheInertBuildings = undefined
         this.surfaceCacheNatureNames = undefined
+        // TASK-2011: what the flood showed on each cell (floodStates).
+        this.surfaceCacheFlood = undefined
         this.surfaceCacheRevision = 0
         // Cells of the surface-cache frame that drawStillUnits and drawEntityOverlays may draw on
         // (see isOverlayCell), and the cells whose infoText may hold a text (setInfoText).
@@ -644,6 +646,9 @@ class Grid extends SpritesGroup {
     // tiles (TASK-1316, LIT_LAYER_PARTS).
     drawHexagons(ctx, part) {
         const atmosphericTransform = otherSettings.atmosphericVisuals ? ctx.getTransform() : undefined
+        // TASK-2008: the sea's tiles of this pass follow the board now (atmosphericLighting.drawSeaTile).
+        if (atmosphericTransform)
+            atmosphericLighting.seaLook = null
         // TASK-1563: a sector recording (SectorRecorder) is told the cell each tile is drawn for.
         const mark = ctx.sectorCell
         let hexagons = [], tiles = [], cells = mark ? [] : null
@@ -854,6 +859,8 @@ class Grid extends SpritesGroup {
         const buildings = layer !== 'units', units = layer !== 'buildings'
         let tmpBuildings = []
         const mark = ctx.sectorCell
+        if (buildings)
+            this.drawFloodCoast(ctx, range)
         for (let i = range.i0; i < range.i1; ++i) {
             for (let j = range.j0; j < range.j1; ++j) {
                 mark?.(i, j)
@@ -880,7 +887,7 @@ class Grid extends SpritesGroup {
     // The GPU renderer records each cell's part on its own (gpuRenderer.recordCell).
     drawOtherCell(ctx, i, j, buildings, units, bars) {
         if (isFogOfWar && !this.fogOfWar[i][j]) {
-            if (buildings && this.spriteInPatchCells(this.arr[i][j].building))
+            if (buildings && this.spriteInPatchCells(this.arr[i][j].building) && !this.iconlessSea(this.arr[i][j]))
                 this.drawFogLandmark(ctx, this.arr[i][j].building)
             if (units && this.fogPortalPreview(this.arr[i][j]))
                 this.arr[i][j].building.drawNextProduction(ctx)
@@ -888,7 +895,7 @@ class Grid extends SpritesGroup {
         }
         const cell = this.arr[i][j]
         if (!this.observedBuilding(cell)) {
-            if (buildings && this.spriteInPatchCells(cell.building)) cell.building.draw(ctx)
+            if (buildings && this.spriteInPatchCells(cell.building) && !this.iconlessSea(cell)) cell.building.draw(ctx)
             if (units && cell.building.hasBar && !this.lod && !this.healBarHidden(cell.building)) bars.push(cell.building)
             if (units && !this.lod) this.drawProductionSilhouette(ctx, cell.building)
         }
@@ -928,6 +935,47 @@ class Grid extends SpritesGroup {
             building.unitProduction.draw(ctx)
         else if (building.isDemonPortal)
             building.drawNextProduction(ctx)
+    }
+    // TASK-2008: a sea cell whose ground is drawn as the sea (atmosphericLighting.drawTile, in fog drawFog; TASK-2015: gpuRenderer.syncSea)
+    // has no icon.
+    iconlessSea(cell) {
+        return cell.building instanceof Sea && atmosphericLighting.seaShown(this, cell)
+    }
+    // TASK-2011: what the flood shows on each cell (floodCoastArt.states: a number a cell in board order), part of the stored board's
+    // state: a round or a sea cell changes what its neighbours show too. All 0 where no sea is drawn as sea.
+    floodStates() {
+        if (otherSettings.atmosphericVisuals && this === grid && typeof seaPictures !== 'undefined' && seaPictures.ready())
+            return floodCoastArt.states(this, this.isObserving() ? (i, j) => this.observedHexagon(this.arr[i][j]) || this.observedBuilding(this.arr[i][j]) : null)
+        const size = this.arr.length * this.arr[0].length
+        if (this.dryStates?.length !== size)
+            this.dryStates = new Uint32Array(size)
+        return this.dryStates
+    }
+    // Whether the flood shows something else on a cell than when the captured state was taken.
+    floodChanged() {
+        const then = this.surfaceCacheFlood, now = this.floodStates()
+        return !!then && then !== now && then.length === now.length && now.some((number, index) => number !== then[index])
+    }
+    // The flood's part of a cell's variant (cellLayerKey): what it shows on cell (i, j) and, as their waves reach it, on those round it.
+    cellFloodKey(i, j, flood) {
+        const h = this.arr[0].length, own = flood[i * h + j]
+        let key = '', any = own
+        for (const [di, dj] of neighborhood[i & 1]) {
+            const there = this.arr[i + di]?.[j + dj] ? flood[(i + di) * h + j + dj] : 0
+            key += ',' + there
+            any ||= there
+        }
+        return any ? '|flood ' + own + key : ''
+    }
+    // TASK-2009: the breaking wave on the coast that goes under at this round's end and the quiet shoreline on every other
+    // (floodCoastArt, render/floodLook.js). A wave reaches over the cells beside its own, so all are drawn at once, before the first
+    // building. In fog it is dark (TASK-2014). The GPU renderer records the whole board's with pictures of its own size px
+    // (gpuRenderer.syncCoast).
+    drawFloodCoast(ctx, range, px) {
+        if (!otherSettings.atmosphericVisuals || this !== grid || typeof seaPictures === 'undefined' || !seaPictures.ready())
+            return
+        floodCoastArt.draw(ctx, this, range, (i, j) =>
+            !this.observedHexagon(this.arr[i][j]) && !this.observedBuilding(this.arr[i][j]), px)
     }
     isCacheableBuilding(building) {
         return building.notEmpty() && !building.isInvisible && !building.isBuildingProduction() &&
@@ -980,17 +1028,19 @@ class Grid extends SpritesGroup {
     // TASK-1518: part {k, n}: only the k-th of n runs of the rows (the calls the whole draw makes there, in its order).
     drawEntityBodies(ctx, part) {
         const range = this.drawRange(ctx)
+        if (!part || part.k === 0)
+            this.drawFloodCoast(ctx, range)
         const i0 = part ? range.i0 + Math.floor(part.k * (range.i1 - range.i0) / part.n) : range.i0
         const i1 = part ? range.i0 + Math.floor((part.k + 1) * (range.i1 - range.i0) / part.n) : range.i1
         for (let i = i0; i < i1; ++i) {
             for (let j = range.j0; j < range.j1; ++j) {
                 if (isFogOfWar && !this.fogOfWar[i][j]) {
-                    if (this.spriteInPatchCells(this.arr[i][j].building))
+                    if (this.spriteInPatchCells(this.arr[i][j].building) && !this.iconlessSea(this.arr[i][j]))
                         this.drawFogLandmark(ctx, this.arr[i][j].building)
                     continue
                 }
                 const cell = this.arr[i][j]
-                if (this.isCacheableBuilding(cell.building) && this.spriteInPatchCells(cell.building))
+                if (this.isCacheableBuilding(cell.building) && this.spriteInPatchCells(cell.building) && !this.iconlessSea(cell))
                     this.drawEntityBody(ctx, cell.building)
                 // Atmospheric units are drawn after the light map (drawStillUnits).
                 if (this.getStillUnit(cell) && !otherSettings.atmosphericVisuals)
@@ -1173,6 +1223,7 @@ class Grid extends SpritesGroup {
     drawFogOfWar(ctx) {
         const range = this.drawRange(ctx, false, true)
         const fogged = []
+        atmosphericLighting.seaLook = null // (as in drawHexagons)
         for (let i = range.i0; i < Math.min(range.i1, this.fogOfWar.length); ++i) {
             for (let j = range.j0; j < Math.min(range.j1, this.fogOfWar[i].length); ++j) {
                 if (this.arr[i][j].building.isMapEdge)
@@ -1744,7 +1795,7 @@ class Grid extends SpritesGroup {
             const q = Math.floor(k / h)
             key += atmosphericLighting.ownerValue(this, this.arr[q][k - q * h])
         }
-        return key
+        return key + this.cellFloodKey(i, j, this.cellFloodPass || this.floodStates())
     }
     // TASK-1626: what cellLayerKey reads of the board, taken now (states: cellLayerStates', the cells' surface state values;
     // names: the cacheable building's image name or ''; owned: atmosphericLighting.ownerValue, whether owned), so a split's
@@ -1758,7 +1809,7 @@ class Grid extends SpritesGroup {
                 names[index] = this.isCacheableBuilding(cell.building) ? this.getEntityBodyImageName(cell.building) : ''
                 owned[index] = L.ownerValue(this, cell) || 0
             }
-        return {states, names, owned}
+        return {states, names, owned, flood: this.floodStates()}
     }
     // TASK-1744: per cell (board index) the cells two steps away (neighbours of its neighbours, not it or its neighbours),
     // kept for the board's size.
@@ -1798,7 +1849,7 @@ class Grid extends SpritesGroup {
         key += '|'
         for (const k of this.cellRing2()[index])
             key += frozen.owned[k]
-        return key
+        return key + this.cellFloodKey(i, j, frozen.flood)
     }
     // TASK-1315: per cell (board index) the other cells whose building's sprite (as drawn in view and as a fog landmark) or
     // shadow (atmosphericLighting.shadowBounds, its lamps the board's now) reaches the cell's hexagon: fog a move uncovers
@@ -1856,10 +1907,11 @@ class Grid extends SpritesGroup {
         if (this.cellReachPass)
             return fn()
         this.cellReachPass = this.cellBuildingReach()
+        this.cellFloodPass = this.floodStates()
         try {
             return fn()
         } finally {
-            this.cellReachPass = undefined
+            this.cellReachPass = this.cellFloodPass = undefined
         }
     }
     cellLayerStates() {
@@ -2860,6 +2912,7 @@ class Grid extends SpritesGroup {
                 !stash.gain || L.mapKey !== key && !L.staged)
             return fn()
         const saved = {map: L.map, gain: L.gain, key: L.mapKey, scale: L.mapScale, state: L.mapState, owners: L.mapOwners}
+        const rebuilds = L.rebuilds
         L.mapStash = saved
         Object.assign(L, {map: stash.map, gain: stash.gain, mapKey: stash.key, mapScale: stash.scale, mapState: stash.state,
             mapOwners: stash.owners})
@@ -2874,6 +2927,10 @@ class Grid extends SpritesGroup {
                 L.mapStash = stash
                 Object.assign(L, {map: saved.map, gain: saved.gain, mapKey: saved.key, mapScale: saved.scale, mapState: saved.state,
                     mapOwners: saved.owners})
+                // TASK-2011: the lit view's own map is as it was, whatever fn changed in the other one: the view holds (a flood over
+                // owned land dropped all its tiles here, frames of plain ground).
+                if (this.litView && this.litView.rebuilds === rebuilds && this.litView.mapScale === saved.scale)
+                    this.litView.rebuilds = L.rebuilds
             }
             else
                 ++this.heldStashKept
@@ -3047,7 +3104,8 @@ class Grid extends SpritesGroup {
             this.surfaceCacheBuildingImages.length != this.surfaceCacheState.length ||
             this.surfaceCacheUnitImages.length != this.surfaceCacheState.length ||
             !this.surfaceCacheInert ||
-            this.surfaceCacheInert.length != this.surfaceCacheState.length)
+            this.surfaceCacheInert.length != this.surfaceCacheState.length ||
+            this.surfaceCacheFlood?.length !== this.surfaceCacheState.length)
             return false
 
         // The same pass lists this frame's overlay cells (surfaceOverlayCells). An unobserved cell
@@ -3063,6 +3121,8 @@ class Grid extends SpritesGroup {
         const buildingImages = this.surfaceCacheBuildingImages, unitImages = this.surfaceCacheUnitImages
         const inert = this.surfaceCacheInert, inertUnits = this.surfaceCacheInertUnits, inertBuildings = this.surfaceCacheInertBuildings
         const natureNames = this.surfaceCacheNatureNames
+        // TASK-2011: the round alone changes what a cell shows (its wave), and the sea what the cells round it do.
+        const flood = this.surfaceCacheFlood, floodNow = this.floodStates()
         const range = observing || changes ? this.checkRange() : this.checkRange(ctx), h = this.arr[0].length
         // With the cell layer only a cell's being known (its state's colour part not 0) is compared (sameState).
         const masked = !exact && !!this.surfaceCacheLayered
@@ -3106,7 +3166,7 @@ class Grid extends SpritesGroup {
                 if (kind !== 0 && !observing && (sameUnit || atmospheric) && cell.building === inertBuildings[index] &&
                         (kind < 3 || cell.building.name === natureNames[index])) {
                     const hexagon = cell.hexagon, shown = !fogRow || fogRow[j] ? 1 : 0
-                    if (!sameState(states[index], this.surfaceStateOf(hexagon, shown)) ||
+                    if (!sameState(states[index], this.surfaceStateOf(hexagon, shown)) || flood[index] !== floodNow[index] ||
                         lighting[index + 1] !== (!atmospheric || !shown && !ownerFree || kind === 2 || hexagon.unknown ? 0 :
                             1 + atmosphericLighting.ownerLight(hexagon, ownerFree)) ||
                         kind >= 3 && buildingImages[index] != cachedImages[natureNames[index]]) {
@@ -3120,7 +3180,7 @@ class Grid extends SpritesGroup {
                 }
                 if (!observing && cell.unit.constructor === Empty && this.isInertBuilding(cell.building)) {
                     const hexagon = cell.hexagon, shown = !fogRow || fogRow[j] ? 1 : 0
-                    if (!sameState(states[index], this.surfaceStateOf(hexagon, shown)) ||
+                    if (!sameState(states[index], this.surfaceStateOf(hexagon, shown)) || flood[index] !== floodNow[index] ||
                         lighting[index + 1] !== (!atmospheric || !shown && !ownerFree || hexagon.unknown ? 0 :
                             atmosphericLighting.shownLightValue(hexagon, cell.building, ownerFree)) ||
                         buildings[index] !== undefined || !atmospheric && units[index] !== undefined) {
@@ -3136,7 +3196,7 @@ class Grid extends SpritesGroup {
                     cell.building : undefined
                 const unit = atmospheric ? undefined : this.getStillUnit(cell)
                 if (buildings[index] != building || !atmospheric && units[index] != unit ||
-                    !sameState(states[index], this.getSurfaceStateValue(i, j, observing)) ||
+                    !sameState(states[index], this.getSurfaceStateValue(i, j, observing)) || flood[index] !== floodNow[index] ||
                     lighting[index + 1] !== atmosphericLighting.lightValue(this, cell, observing, ownerFree) ||
                     buildingImages[index] != (building ?
                         cachedImages[this.getEntityBodyImageName(building)] : undefined) ||
@@ -3241,6 +3301,7 @@ class Grid extends SpritesGroup {
         this.surfaceCacheInertUnits = inertUnits
         this.surfaceCacheInertBuildings = inertBuildings
         this.surfaceCacheNatureNames = natureNames
+        this.surfaceCacheFlood = this.floodStates()
     }
     // TASK-1625 (ENEMY TURN 2/6): this Grid (the board shown) takes from's board (a turn playback's loaded snapshot, or the
     // computed board back at its end, options/turnPlayback.js load / end): the board fields (GRID_BOARD_FIELDS: the cells,
@@ -4309,7 +4370,8 @@ class Grid extends SpritesGroup {
     // and as now: cells (each its hexagon, with its tile, grout and fog variant, and the sprites of its building then and
     // now with their shadows) and light (the cells whose light value changed: the hexagon; TASK-1744: no territory glow);
     // sprites: the rectangles of those sprites and shadows alone for the cells whose sprite changed (another
-    // image or none; Grid.drawPatchCells). null when a lamp or a portal is among them.
+    // image or none; Grid.drawPatchCells), and of the waves (TASK-2011) that come, go or change with their cell's flood state or
+    // fog (wave: true; edge: it lies past the map's end too). null when a lamp or a portal is among them.
     surfaceCacheChangeRects(changes) {
         const h = this.arr[0].length, r = basis.r, hex = 1.1 * r
         const {sources} = atmosphericLighting.collect(this, false, false)
@@ -4322,6 +4384,7 @@ class Grid extends SpritesGroup {
         const ownerFree = atmosphericLighting.ownerFree(this), states = this.surfaceCacheState
         const ownedOf = v => (v & 1) && (v >> 2) > 1 ? 1 : 0
         const cells = [], light = [], sprites = []
+        const flood = this.surfaceCacheFlood, floodNow = this.floodStates()
         let lampCells = null
         for (const index of changes) {
             const i = Math.floor(index / h), j = index - i * h, cell = this.arr[i][j], c = cell.hexagon.calcPos()
@@ -4359,6 +4422,16 @@ class Grid extends SpritesGroup {
                     add({x0: building.pos.x, y0: building.pos.y, x1: building.pos.x + image.width, y1: building.pos.y + image.height})
                     if (atmosphericLighting.castsShadow(this, i, j, building, building === before))
                         add(atmosphericLighting.shadowBounds(building, image, c, sources))
+                }
+            }
+            if (flood[index] !== floodNow[index] || states[index] !== this.getSurfaceStateValue(i, j)) {
+                const then = floodCoastArt.shown[flood[index]], next = floodCoastArt.shown[floodNow[index]]
+                for (const {box: wave, edge} of new Set([then, next])) {
+                    if (!wave)
+                        continue
+                    const reach = {x0: c.x + wave[0] * r, y0: c.y + wave[1] * r, x1: c.x + wave[2] * r, y1: c.y + wave[3] * r, wave: true, edge}
+                    sprites.push(reach)
+                    box.x0 = Math.min(box.x0, reach.x0); box.y0 = Math.min(box.y0, reach.y0); box.x1 = Math.max(box.x1, reach.x1); box.y1 = Math.max(box.y1, reach.y1)
                 }
             }
             cells.push(box)
@@ -4814,7 +4887,13 @@ class Grid extends SpritesGroup {
         const boxes = job.boxes, L = atmosphericLighting
         if (!boxes || !boxes.length || !otherSettings.atmosphericVisuals)
             return
-        const areas = this.patchCellsAreas(job), window = patchCellsWindow(areas), h = this.arr[0].length
+        // TASK-2011: a wave's box lies over the ground round its cell, so its edges are whole device pixels (half covered ones, drawn
+        // layer over layer, showed as a line).
+        const t0 = ctx.getTransform(), whole = t0.b === 0 && t0.c === 0 && t0.a > 0 && t0.d > 0
+        const crisp = q => q.wave && whole ? {x0: (Math.floor(q.x0 * t0.a + t0.e) - t0.e) / t0.a, y0: (Math.floor(q.y0 * t0.d + t0.f) - t0.f) / t0.d,
+            x1: (Math.ceil(q.x1 * t0.a + t0.e) - t0.e) / t0.a, y1: (Math.ceil(q.y1 * t0.d + t0.f) - t0.f) / t0.d} : q
+        const edges = job.sprites.filter(q => q.edge).map(crisp)
+        const areas = this.patchCellsAreas(job).map(crisp), window = patchCellsWindow(areas), h = this.arr[0].length
         // Their rectangles (patchCellsAreas), then the changed hexagons (with the fog's grout reach) and the changed sprites
         // and shadows within them.
         ctx.save()
@@ -4827,7 +4906,7 @@ class Grid extends SpritesGroup {
             const c = this.arr[Math.floor(index / h)][index % h].hexagon.calcPos()
             L.hexagonPath(ctx, c.x, c.y, 1.02 * basis.r)
         }
-        for (const b of job.sprites)
+        for (const b of job.sprites.map(crisp))
             ctx.rect(b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0)
         ctx.clip()
         ctx.beginPath()
@@ -4845,10 +4924,14 @@ class Grid extends SpritesGroup {
         // Only the sprites and shadows reaching the window are drawn (spriteInPatchCells, drawShadows).
         this.patchCellsWindow = window
         try {
+            if (edges.length)
+                this.drawPastEnd(ctx, edges)
             this.drawHexagons(ctx)
             L.drawShadows(ctx, this)
             if (isFogOfWar)
                 this.drawFogOfWar(ctx)
+            if (edges.length)
+                mapDepth.drawRim(ctx, this)
             if (path === 'lit')
                 this.drawOther(ctx, 'buildings')
             else
@@ -4857,8 +4940,9 @@ class Grid extends SpritesGroup {
             // between frames draws nothing there), else the light map (unchanged).
             if (job.light.length && job.regionLight === undefined)
                 job.regionLight = L.regionLight(this, areas, path)
+            // (TASK-2011: a region too big for that, a flood's all round the map: the light map as it is, not no light at all)
             const map = L.map, bounds = mapDepth.surfaceBounds, light = job.regionLight
-            if (map && L.gain && bounds && (light || !job.light.length)) {
+            if (map && L.gain && bounds && (light || !job.light.length || light === null)) {
                 ctx.save()
                 L.hexPath(ctx, L.inClipWindow(L.collect(this, false).cells))
                 ctx.clip()
@@ -4883,6 +4967,27 @@ class Grid extends SpritesGroup {
             ctx.restore()
         }
         ++this.patchCellFrames
+    }
+    // TASK-2011: what lies under the cells and past the map's end in the world rectangles rects, as a frame draws it before the cells:
+    // the sky and the slab's shadow on it (on another canvas than the frame's, which holds neither: nothing), the slab. A
+    // wave past the map's end that comes or goes changes those pixels, which no cell covers.
+    drawPastEnd(ctx, rects) {
+        ctx.save()
+        ctx.beginPath()
+        for (const b of rects)
+            ctx.rect(b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0)
+        ctx.clip()
+        ctx.beginPath()
+        if (typeof mainCtx !== 'undefined' && (ctx === mainCtx || ctx === this.lodRecorder?.context || ctx.canvas === mainCanvas)) {
+            atmosphericBackground.draw(ctx, null, true)
+            mapDepth.drawAtmosphericShadow(ctx, this)
+        }
+        else
+            for (const b of rects)
+                ctx.clearRect(b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0)
+        mapDepth.drawUnderlay(ctx, this)
+        mapDepth.renderAtmosphericSides(ctx)
+        ctx.restore()
     }
     // During a zoom gesture or a camera pan on the surface-cache path (Screen.surfaceMoving), the
     // overlays drawn after the light map (still units, bars, production previews and production
@@ -6376,6 +6481,7 @@ class Grid extends SpritesGroup {
         let n = this.unitCellValues(i, j, out)
         const cell = this.arr[i][j], building = cell.building, fogged = isFogOfWar && !this.fogOfWar[i][j], pos = building.pos
         out[n++] = fogged; out[n++] = building; out[n++] = building.killed; out[n++] = pos && pos.x; out[n++] = pos && pos.y
+        out[n++] = this.iconlessSea(cell)
         if (fogged) {
             out[n++] = typeof StaticNature !== 'undefined' && building instanceof StaticNature ? cachedImages[building.bodyImageName] :
                 isFogLandmark(building) ? cachedImages[this.getEntityBodyImageName(building)] : null
@@ -6395,11 +6501,11 @@ class Grid extends SpritesGroup {
         return n
     }
     // TASK-1762: whether cell (i, j)'s gpuCellValues can change only with its building, unit, fog or owner (gpuRenderer.syncRetained
-    // compares those four alone then): no unit, and a building with no bar, production, lamp or portal, not observed.
+    // compares those four alone then): no unit, and a building with no bar, production, lamp or portal, neither it nor its hexagon observed.
     gpuCellInert(i, j) {
         const cell = this.arr[i][j], b = cell.building
         return !cell.unit.notEmpty() && !b.hasBar && !b.isDemonPortal && !b.isPreparingManufacture && !b.isBuildingProduction() &&
-            b.name !== 'goldmine' && b.name !== 'town' && !this.observedBuilding(cell)
+            b.name !== 'goldmine' && b.name !== 'town' && !this.observedBuilding(cell) && !this.observedHexagon(cell)
     }
     // The cells of range (a drawRange) compared with the values kept for them (unitCellVals): every cell that draws otherwise
     // now dirties the unit sectors it reaches (its centre's box grown by drawRange's margin and a column) and keeps its new
@@ -7216,7 +7322,8 @@ class Grid extends SpritesGroup {
         ctx.restore()
         // TASK-1733 (Grid.zoomLiveUnits): a previous picture without the units (the underlay, a partial level over it: a held
         // square's, a zoom frame's bare one) gets them live over it, so they do not fade out and in again; one from a level
-        // (another scale's units, blended with the frame's) the unit bodies over it, as the frame draws them.
+        // (another scale's units, blended with the frame's) the unit bodies and the buildings' bars over it, as the frame draws
+        // them.
         // (the camera at rest: sprites queued as the settled frame's, hold false)
         if (bare?.length)
             this.drawZoomLiveUnits(ctx, bare, false, false)
@@ -7495,7 +7602,8 @@ class Grid extends SpritesGroup {
         // units, bars and productions live, clipped to them; where the cells are small on screen (a hexagon's radius below
         // ZOOM_BODY_RADIUS CSS pixels) those drawn from a magnified picture (a coarser level, the raster past 1x: its small
         // units blurred past telling, at the same place and size) their unit bodies, drawn sharp over the blurred ones (the
-        // bars and productions are there, blurred; the body goes over them as Unit.draw orders them).
+        // bars and productions are there, blurred; the body goes over them as Unit.draw orders them, and
+        // the buildings' bars over the bodies: TASK-1981).
         if (Grid.zoomLiveUnits) {
             const live = [], bodies = []
             const small = level * basis.r < ZOOM_BODY_RADIUS * (typeof window !== 'undefined' && window.devicePixelRatio || 1)
@@ -7793,9 +7901,10 @@ class Grid extends SpritesGroup {
     // none draws there.
     // texts false: the cell texts not drawn (a zoom frame draws them all: drawZoomTexts), only cleared as drawn. hold: no
     // sprite of a bar or text queued for a miss (SpriteCache.holdBuilds: a zoom frame's scale is not drawn again; a frame at
-    // rest's is: its sprites built, drawn pixel-snapped as the settled frame draws them). bodies: the unit bodies only (no
-    // bars, productions or texts), not clipped (a body drawn again over its own sharp picture past the squares: the same
-    // pixels; a canvas-wide clip mask cost more than the bodies).
+    // rest's is: its sprites built, drawn pixel-snapped as the settled frame draws them). bodies: the unit bodies and over
+    // them the buildings' bars (TASK-1981: drawBarsOverBodies) only (no units' bars, productions or texts), not clipped (a
+    // body drawn again over its own sharp picture past the squares: the same pixels; a canvas-wide clip mask cost more than
+    // the bodies).
     drawZoomLiveUnits(ctx, live, texts = true, hold = true, bodies = false) {
         const t = ctx.getTransform(), h = this.arr[0].length, out = this.unitCellScratch ||= [], ranges = [], seen = new Set()
         const reaches = Grid.unitCellReach ? this.unitCellReaches : null, kept = this.unitCellVals
@@ -7837,6 +7946,8 @@ class Grid extends SpritesGroup {
             this.drawStillUnits(ctx, cells)
             if (!bodies)
                 this.drawEntityOverlays(ctx, cells)
+            else if (!this.lod)
+                this.drawBarsOverBodies(ctx, cells)
             const shown = this.sectorCellTexts(ranges, live.map(r => ({left: (r.x - t.e) / t.a, right: (r.x + r.w - t.e) / t.a,
                 top: (r.y - t.f) / t.d, bottom: (r.y + r.h - t.f) / t.d})), UNIT_TEXT_PAD / t.a)
             if (texts && shown.length && !this.lod)
@@ -7849,6 +7960,25 @@ class Grid extends SpritesGroup {
         }
         this.levelWork.zoomLiveSquares += live.length
         this.levelWork.zoomLiveCells += cells.length
+    }
+    // TASK-1981: the buildings' bars over the unit bodies just drawn again on cells (board indices, ascending), once each and
+    // under the conditions of drawEntityOverlays: those of the cells, and those of the two cells up beside a unit's, whose
+    // wide bar (a town's ten one-HP boxes) its body reaches though their own drawing may reach no square.
+    drawBarsOverBodies(ctx, cells) {
+        const h = this.arr[0].length, reached = new Set(cells)
+        this.forEachDrawnCell(ctx, cells, (cell, i, j) => {
+            if (isFogOfWar && !this.fogOfWar[i][j] || !this.getStillUnit(cell))
+                return
+            const up = j - 1 + (i & 1)
+            for (const x of [i - 1, i + 1])
+                if (this.arr[x]?.[up])
+                    reached.add(x * h + up)
+        })
+        this.forEachDrawnCell(ctx, [...reached].sort((p, q) => p - q), (cell, i, j) => {
+            const building = cell.building
+            if (!(isFogOfWar && !this.fogOfWar[i][j]) && !this.observedBuilding(cell) && building.hasBar && !this.healBarHidden(building))
+                building.drawBars(ctx)
+        })
     }
     // TASK-1733 (Grid.zoomLiveUnits): the production turns texts (a town's unit production, a portal's next demon:
     // productionPreviewText) reaching the squares only (textOnSquares; 'u,v' at the camera's level t.a: a zoom frame's not
@@ -9041,6 +9171,12 @@ class Grid extends SpritesGroup {
             view.patch = undefined
             return false
         }
+        // TASK-2011: a flood's change while the snapshot is still being split is not patched (litSplitHolds would drop the view for
+        // it, a frame of plain ground): refreshLitTiles brings its tiles up.
+        if (view.splitJob && !this.cellLayerStatesAre(view.splitJob.states) && this.withLitState(view, () => this.floodChanged())) {
+            view.patch = undefined
+            return false
+        }
         const job = view.patch
         if (job && this.withLitState(job, () => this.surfaceStateMatches(ctx, undefined, true)))
             return true
@@ -9057,10 +9193,15 @@ class Grid extends SpritesGroup {
     // under way is started over. Not for a lamp or portal change (their light reaches far), a change of the light state
     // (another light map: view.rebuilds), an observed board, another scale, or more than LIT_REFRESH_MAX_CELLS changed cells
     // (Grid.litTileRefresh false: dropped as before). Returns whether view holds.
+    // TASK-2011: a flood's wave or sea changes cells all along the coast, too many and too far apart for a patch of a finished rest
+    // snapshot: its tiles are brought up this way too, however many cells the flood changed (floodChanged), so that no frame
+    // has squares of plain ground in the coast meanwhile.
     refreshLitTiles(ctx, view, t) {
         const L = atmosphericLighting
         if (!Grid.litTileRefresh || this.isObserving() || view.patch || view.a !== t.a || view.d !== t.d ||
-                view.rebuilds !== L.rebuilds || view.mapScale !== L.mapScale || view.rest && view.rest.done === LIT_REST_BANDS)
+                view.rebuilds !== L.rebuilds || view.mapScale !== L.mapScale)
+            return false
+        if (view.rest && view.rest.done === LIT_REST_BANDS && !this.withLitState(view, () => this.floodChanged()))
             return false
         const changes = []
         const matches = this.withLitState(view, () => {
@@ -9078,7 +9219,11 @@ class Grid extends SpritesGroup {
         }
         if (!matches)
             return refuse('board')
-        if (changes.length + (view.refresh ? view.refresh.changed.length : 0) > LIT_REFRESH_MAX_CELLS)
+        const flooded = this.withLitState(view, () => {
+            const then = this.surfaceCacheFlood, now = this.floodStates()
+            return changes.reduce((n, index) => n + (then[index] !== now[index]), 0)
+        })
+        if (changes.length - flooded + (view.refresh ? view.refresh.changed.length - (view.refresh.flooded || 0) : 0) > LIT_REFRESH_MAX_CELLS)
             return refuse('cells')
         const found = changes.length ? this.withLitState(view, () => this.surfaceCacheChangeRects(changes)) : {cells: [], light: [], sprites: []}
         if (!found)
@@ -9105,6 +9250,7 @@ class Grid extends SpritesGroup {
             if (stale.size) {
                 const refresh = view.refresh ||= {changed: [], boxes: [], sprites: [], light: []}
                 refresh.changed.push(...changes)
+                refresh.flooded = (refresh.flooded || 0) + flooded
                 refresh.boxes.push(...found.cells)
                 refresh.sprites.push(...found.sprites)
                 refresh.light.push(...found.light)
@@ -15728,7 +15874,7 @@ const SURFACE_CACHE_CHECK_MS = 500
 // The surface cache's captured state (captureSurfaceState), swapped for a lit view's copy (withLitState).
 const SURFACE_STATE_FIELDS = ['surfaceCacheLighting', 'surfaceCacheAtmospheric', 'surfaceCacheLayered', 'surfaceCacheState',
     'surfaceCacheBuildings', 'surfaceCacheUnits', 'surfaceCacheBuildingImages', 'surfaceCacheUnitImages',
-    'surfaceCacheInert', 'surfaceCacheInertUnits', 'surfaceCacheInertBuildings', 'surfaceCacheNatureNames']
+    'surfaceCacheInert', 'surfaceCacheInertUnits', 'surfaceCacheInertBuildings', 'surfaceCacheNatureNames', 'surfaceCacheFlood']
 // TASK-1625: a Grid's board (what a load sets and the rules read and write), swapped between two Grids by Grid.takeBoard;
 // every other field is what the Grid keeps for drawing it.
 const GRID_BOARD_FIELDS = ['arr', 'fogOfWar', 'visionUsed', 'visionDistance', 'newVisionUsedValue', 'visionWay',

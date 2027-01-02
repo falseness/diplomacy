@@ -1,7 +1,7 @@
 {
   "format": 1,
   "algorithm": "sha256(path NUL bytes NUL ...)",
-  "rulesVersion": "4ddfbaa58068b12ca6068fb1c5ec99101334567155b28a6d4bf2bec1373a6d19",
+  "rulesVersion": "19859d496afdfe2c2c4e9c469f83e946ef9031c2251f4c417296f9bd75facb59",
   "scripts": [
     {
       "path": "options/assert.js",
@@ -120,8 +120,8 @@
     },
     {
       "path": "render/loadassets.js",
-      "sha256": "3dcb3bfa00b8b77481136f96cf3b08e6d9a5104e100556d8d17c3e7242522929",
-      "bytes": 57089
+      "sha256": "414022a29f58349c9b718ca7e5816fa0decb0ded2e278b158d46e5e32d8cd5a0",
+      "bytes": 57265
     },
     {
       "path": "render/staticons.js",
@@ -200,8 +200,8 @@
     },
     {
       "path": "sprites/elements/rect.js",
-      "sha256": "73b88909def095af098d96496c072627f1d9c7d8fe739678b612af4e6636c327",
-      "bytes": 32340
+      "sha256": "d478119f032c29cabcad29597281c084e0016e8a91a9cbeeb280f73834099ce0",
+      "bytes": 32330
     },
     {
       "path": "sprites/elements/button.js",
@@ -265,8 +265,8 @@
     },
     {
       "path": "sprites/border.js",
-      "sha256": "e2f14347483a81809a7537b15686131b84c76cf5c6121f9efed48f2dc51170b2",
-      "bytes": 70262
+      "sha256": "e64ee9a3bc6ef6988e96991f0e14fe655063c596470f80052c6e6f92409097e9",
+      "bytes": 70645
     },
     {
       "path": "events/geteventpos.js",
@@ -300,8 +300,8 @@
     },
     {
       "path": "menu/menu.js",
-      "sha256": "e580e85852cdf41e213f4945a1d9c5838a2b91fdd5a0cd48e788ccbc0bcef11b",
-      "bytes": 212714
+      "sha256": "1b097ea7eeb521e6458cfc0590d6c876ba64cd9154f341b88a09bac327cc0625",
+      "bytes": 212872
     },
     {
       "path": "sprites/hexagon.js",
@@ -310,18 +310,18 @@
     },
     {
       "path": "groups/grid.js",
-      "sha256": "735cd0128d2c00a03cb50f4fdc6a72ce323041aa16226da03df3599730be42e8",
-      "bytes": 980805
+      "sha256": "07bf4f7ed086bfde66093139ec598153979813a48122a3c7797f0bc69d434e11",
+      "bytes": 990712
     },
     {
       "path": "sprites/entities/hpBar.js",
-      "sha256": "407a3daf70fa07210538db2273e0fb63778e9d82561c33a52a7d206df28a8efc",
-      "bytes": 10416
+      "sha256": "5f9597c0df73ac7b6a1c36a4bfdfc0e9b779845023eab2f205d6ca9bab317461",
+      "bytes": 10572
     },
     {
       "path": "sprites/entities/entity.js",
-      "sha256": "d98508b1ce3b88213062f008754fd7c7369d549d677998cff852fda7afc24dec",
-      "bytes": 6713
+      "sha256": "b78e0eaff94a29dfd0a9da75f8e86a12234e58c8603694b185f9531fdeed54bd",
+      "bytes": 6722
     },
     {
       "path": "sprites/entities/units/unit/interactionWithUnit.js",

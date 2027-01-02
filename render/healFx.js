@@ -1,9 +1,11 @@
 // Heal animations (TASK-1445, concept B 'heal vs repair'), UI only: the rules heal at a turn's start as before
 // (Entity.hpIncrease, applied in Player.nextTurn); only the drawing animates, as attackFx does for attacks. Input is
 // never blocked: nothing waits for an effect.
-// A healed unit stands in a rising green light column with a bright ground ellipse and rising motes, lifts by at most
-// 0.05 r (5 px at the concept's r = 100) with a short green tint (one tinted copy per sprite, made once), its new hp
-// pips fill in with a flash and a green '+N' floats up. A healed building is repaired (TASK-1446): a hammer taps twice at
+// A healed unit's suburb cell lights up (TASK-1971: the suburb heals it): a pale green rim, its glow and a green fill, and
+// five '+' signs rise over the unit. The light and the '+' are images made once (lightImage, plusImage); every cell's light
+// is drawn before the first unit, so none covers a unit healing beside it. The unit lifts by at most 0.05 r (5 px at the
+// concept's r = 100) with a short green tint (one tinted copy per sprite, made once), its new hp pips fill in with a flash
+// and a green '+N' floats up. A level-of-detail frame has the light without the '+' signs and '+N'. A healed building is repaired (TASK-1446): a hammer taps twice at
 // its roof with gold spark bursts, brick chips fly in to its walls, its new pips flash in and a green '+N' floats up (its
 // hp bar is left out of the grid's bar passes while the effect holds it: Grid.healBarHidden).
 // TASK-1446: a turn start's heals play as a staggered wave once it is seen (startWave): those whose cell is off screen
@@ -16,8 +18,8 @@
 // (drawMain): a held still or level-of-detail frame stays held, a zoom gesture keeps its raster, the board cache is not
 // rebuilt for an effect. A finished effect keeps its unit (drawn in place, as the board draws it) until the board
 // changes anyway (the unit moves, dies or its bars change, a camera pan, an undo, the turn's end), as attackFx does.
-// Plain canvas code: rects, arcs, ellipses, one gradient made once; no shadowBlur, filters or new assets. Off when
-// otherSettings.animateHeals is false (no effect is queued; running ones end at once).
+// Plain canvas code: rects, lines and images made once (shadowBlur only while the light's is made); no filters or new
+// assets. Off when otherSettings.animateHeals is false (no effect is queued; running ones end at once).
 // TASK-1447: others' heals the screen's player sees play too, in place (no camera move), in the next wave of its view.
 // Offline an AI's turn start heals its units and buildings and then plays (Player.nextTurn calls healed before the AI's
 // moves); each heal on a cell the viewer sees (the last local human's fog: endTurn keeps a copy, as attackFx; all cells
@@ -65,11 +67,15 @@ class HealFx {
     hidden = new Set()
     // image -> green tinted copy (a canvas of the sprite's size), made on first use.
     tints = new Map()
-    // The column's gradient (top clear -> bottom green, in a unit square), made once per context.
-    gradient = null
-    gradientCtx = null
-    // Mote x offsets in r (the concept's 6 motes), made once.
-    motes = Float32Array.from({length: 6}, (_, j) => -0.35 + 0.7 * ((j * 37) % 10) / 10)
+    // The lit cell and a '+' sign: canvases made on first use (lightImage, plusImage) at IMAGE_R px to the hexagon's radius,
+    // reaching LIGHT_REACH and PLUS_REACH radii from their centres.
+    light = null
+    plus = null
+    static IMAGE_R = 128
+    static LIGHT_REACH = 1.5
+    static PLUS_REACH = 0.15
+    // The five signs' x offsets from the unit's centre in r.
+    static PLUS_X = [-0.55, 0.5, -0.2, 0.62, 0.2]
     // Brick chips (the concept's 10): angle (radians) and start (in the repair's s), made once.
     chips = Float32Array.from({length: 20}, (_, j) => j % 2 ? 0.15 + 0.3 * ((Math.floor(j / 2) * 0.381 + 0.17) % 1) :
         2 * Math.PI * ((j / 2 * 0.618 + 0.05) % 1))
@@ -303,7 +309,7 @@ class HealFx {
         effect.oldBar = null
         if (!unpaid && unit.hpBar && typeof HealthBar !== 'undefined') {
             effect.oldBar = new HealthBar(unit.hpBar.pos, unit.maxHP)
-            // TASK-1491: the heal fills exactly the pink (pending) pips the bar showed before it.
+            // TASK-1491: the heal fills exactly the pending pips the bar showed before it.
             effect.oldBar.repaintRects(effect.from, event.amount)
         }
         this.effects = this.effects.filter(e => e.entity !== unit)
@@ -515,17 +521,23 @@ class HealFx {
         // (the board's transform: cached bars are made for it, blitBars)
         this.restTransform = t
         const flying = []
-        for (const e of this.effects) {
-            const u = e.entity
+        const reach = Math.abs(t.a) * margin
+        const offScreen = u => {
             const cx = u.pos.x + half, cy = u.pos.y + half
             const x = t.a * cx + t.c * cy + t.e, y = t.b * cx + t.d * cy + t.f
-            const reach = Math.abs(t.a) * margin
-            if (x < -reach || y < -reach || x > ctx.canvas.width + reach || y > ctx.canvas.height + reach)
+            return x < -reach || y < -reach || x > ctx.canvas.width + reach || y > ctx.canvas.height + reach
+        }
+        // (an effect waiting behind the pass-device screen or for its start in the wave: its first pose, the bar before the heal)
+        const progress = e => e.startTime === null || !e.begun ? 0 : Math.max(0, Math.min(1, (now - e.startTime) / e.duration))
+        // The healed units' cells, all of them under every unit drawn here.
+        for (const e of this.effects)
+            if (e.kind === 'unit' && !offScreen(e.entity))
+                this.drawCellLight(ctx, e, progress(e))
+        for (const e of this.effects) {
+            if (offScreen(e.entity))
                 continue
             ctx.save()
-            // (an effect waiting behind the pass-device screen or for its start in the wave: its first pose, the bar before
-            // the heal)
-            const s = e.startTime === null || !e.begun ? 0 : Math.max(0, Math.min(1, (now - e.startTime) / e.duration))
+            const s = progress(e)
             if (e.kind === 'unpaid') {
                 this.drawUnpaid(ctx, e, s, Math.abs(t.a))
                 flying.push([e, s])
@@ -552,47 +564,38 @@ class HealFx {
             ctx.restore()
         }
     }
-    // The unit heal (H-B), s in [0, 1]. Sizes in r (basis.r): the concept's scene had r = 100 px.
+    // How strong the unit heal is at s: 0 at its ends, 1 halfway.
+    swell(s) {
+        return s > 0 && s < 1 ? Math.sin(Math.PI * s) : 0
+    }
+    // The healed unit's cell lit at s in [0, 1].
+    drawCellLight(ctx, e, s) {
+        const a = Math.min(1, 1.3 * this.swell(s))
+        if (!(a > 0))
+            return
+        const d = HealFx.LIGHT_REACH * basis.r, half = assets.size / 2, u = e.entity
+        ctx.globalAlpha = a
+        ctx.drawImage(this.lightImage(), u.pos.x + half - d, u.pos.y + half - d, 2 * d, 2 * d)
+        ctx.globalAlpha = 1
+    }
+    // The unit heal over its lit cell, s in [0, 1]. Sizes in r (basis.r): the concept's scene had r = 100 px.
     drawUnitHeal(ctx, e, s, lod) {
         const r = basis.r, u = e.entity, half = assets.size / 2
-        // the ground point: 0.4 r below the sprite's centre
-        const gx = u.pos.x + half, gy = u.pos.y + half + 0.4 * r
-        const a = s > 0 && s < 1 ? Math.sin(Math.PI * s) : 0
-        if (a > 0) {
-            // light column (rising to its top over the first half), soft edge, ground ellipse, rising motes
-            const top = gy - 0.4 * r - 1.8 * r * this.ease(Math.min(1, s * 2))
-            const g = this.columnGradient(ctx)
-            ctx.fillStyle = g
-            for (const [w, k] of [[0.6, 0.35], [0.45, 1]]) {
-                ctx.save()
-                ctx.globalAlpha = a * k
-                ctx.translate(gx - w * r, top)
-                ctx.scale(2 * w * r, gy - top)
-                ctx.fillRect(0, 0, 1, 1)
-                ctx.restore()
-            }
-            ctx.fillStyle = 'rgb(150, 255, 170)'
-            for (const [rx, ry, k] of [[0.72, 0.24, 0.3], [0.6, 0.18, 0.67]]) {
-                ctx.globalAlpha = a * k
-                ctx.beginPath()
-                ctx.ellipse(gx, gy, rx * r, ry * r, 0, 0, 2 * Math.PI)
-                ctx.fill()
-            }
-            if (!lod) {
-                ctx.fillStyle = 'rgb(230, 255, 230)'
-                for (let j = 0; j < this.motes.length; ++j) {
-                    const q = (s * 2 + j / 6) % 1
-                    ctx.globalAlpha = 0.86 * a * (1 - q)
-                    ctx.beginPath()
-                    ctx.arc(gx + this.motes[j] * r, gy - 1.6 * r * q, 0.03 * r, 0, 2 * Math.PI)
-                    ctx.fill()
-                }
-            }
-            ctx.globalAlpha = 1
-        }
+        const x = u.pos.x + half, y = u.pos.y + half, a = this.swell(s)
         this.drawUnit(ctx, e, -0.05 * r * a, (s - 0.35) / 0.3, 0.3 * a, lod)
-        if (!lod)
-            this.drawGain(ctx, gx, gy - 1.5 * r, (s - 0.35) / 0.65, e.amount, r)
+        if (lod)
+            return
+        // the '+' signs, one after another from the cell's lower half to over its upper half
+        const d = HealFx.PLUS_REACH * r
+        for (let j = 0; j < HealFx.PLUS_X.length; ++j) {
+            const q = s * 1.5 - j * 0.13
+            if (!(q > 0 && q < 1))
+                continue
+            ctx.globalAlpha = this.swell(q)
+            ctx.drawImage(this.plusImage(), x + HealFx.PLUS_X[j] * r - d, y + (0.55 - 1.15 * q) * r - d, 2 * d, 2 * d)
+        }
+        ctx.globalAlpha = 1
+        this.drawGain(ctx, x, y - 1.1 * r, (s - 0.35) / 0.65, e.amount, r)
     }
     // The unit lifted by dy, its hp bar filled to k (0: before the heal, 1: after; the new pips flash around k = 0.6) and
     // its sprite tinted green at tint.
@@ -889,13 +892,11 @@ class HealFx {
         for (const bar of bars) {
             if (!bar)
                 continue
-            for (const r of bar.rects) {
-                const w = r.strokeWidth || 0
-                x0 = Math.min(x0, r.x - w)
-                y0 = Math.min(y0, r.y - w)
-                x1 = Math.max(x1, r.x + r.width + w)
-                y1 = Math.max(y1, r.y + r.height + w)
-            }
+            const b = HealthBar.reach(bar.rects)
+            x0 = Math.min(x0, b.x0)
+            y0 = Math.min(y0, b.y0)
+            x1 = Math.max(x1, b.x1)
+            y1 = Math.max(y1, b.y1)
         }
         const key = [pose, t.a, t.d, t.e - Math.floor(t.e), t.f - Math.floor(t.f), u.hp, u.maxHP,
             pose === 'after' ? u.hpBar?.paintedPending : e.amount, u.moves, moves,
@@ -941,16 +942,47 @@ class HealFx {
         ctx.fillText(text, x, ty)
         ctx.globalAlpha = 1
     }
-    // The column's gradient in a unit square (y 0 -> 1: clear -> green), made once for ctx.
-    columnGradient(ctx) {
-        if (!this.gradient || this.gradientCtx !== ctx) {
-            const g = ctx.createLinearGradient(0, 0, 0, 1)
-            g.addColorStop(0, 'rgba(110, 255, 150, 0)')
-            g.addColorStop(1, 'rgba(110, 255, 150, 0.43)')
-            this.gradient = g
-            this.gradientCtx = ctx
-        }
-        return this.gradient
+    // A canvas reaching `reach` radii from its centre at IMAGE_R px to the radius, painted once by paint(g, r) about (0, 0).
+    // (__gpuBaked: the GPU renderer uploads it once, mipmapped, not every frame as an effect's canvas)
+    bake(reach, paint) {
+        const c = document.createElement('canvas'), r = HealFx.IMAGE_R
+        c.width = c.height = Math.ceil(2 * reach * r)
+        c.__gpuBaked = true
+        const g = c.getContext('2d')
+        g.translate(c.width / 2, c.height / 2)
+        paint(g, r)
+        return c
+    }
+    // A lit cell: its fill, and its rim with the glow around it.
+    lightImage() {
+        return this.light ??= this.bake(HealFx.LIGHT_REACH, (g, r) => {
+            const k = 0.93 * r, h = k * Math.sqrt(3) / 2
+            g.beginPath()
+            g.moveTo(-k / 2, -h)
+            for (const [x, y] of [[k / 2, -h], [k, 0], [k / 2, h], [-k / 2, h], [-k, 0]])
+                g.lineTo(x, y)
+            g.closePath()
+            g.fillStyle = 'rgba(110, 255, 150, 0.35)'
+            g.fill()
+            g.shadowColor = 'rgb(61, 255, 106)'
+            g.shadowBlur = 0.35 * r
+            g.lineWidth = 0.09 * r
+            g.strokeStyle = 'rgb(214, 255, 224)'
+            g.stroke()
+            g.stroke()
+        })
+    }
+    // A '+' sign 0.2 r wide, pale green with a dark green rim.
+    plusImage() {
+        return this.plus ??= this.bake(HealFx.PLUS_REACH, (g, r) => {
+            const size = 0.2 * r
+            for (const [length, width, colour] of [[1.38, 0.72, 'rgb(10, 90, 34)'], [1, 0.34, 'rgb(201, 255, 214)']]) {
+                const l = length * size, w = width * size
+                g.fillStyle = colour
+                g.fillRect(-l / 2, -w / 2, l, w)
+                g.fillRect(-w / 2, -l / 2, w, l)
+            }
+        })
     }
     // image's green copy (its shape filled green), made on first use.
     tinted(image) {

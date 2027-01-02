@@ -82,6 +82,9 @@ const gpuRenderer = {
         // TASK-1761: the slab (its shadow, underlay and sides: syncSlab) under the cells, shown and hidden with them.
         this.slabLayer = new PIXI.Container()
         this.groundLayer.addChild(this.slabLayer)
+        // TASK-2016: the sea's waterfalls over its sides (syncCoast).
+        this.fallsLayer = new PIXI.Container()
+        this.groundLayer.addChild(this.fallsLayer)
         const main = typeof mainCanvas !== 'undefined' ? mainCanvas : null
         if (main && main.parentNode) main.parentNode.insertBefore(view, main)
         else document.body.appendChild(view)
@@ -261,8 +264,9 @@ const gpuRenderer = {
         if (g && g.board === board && g.radius === basis.r) return g
         this.dropGround()
         g = this.ground = {board, radius: basis.r, tiles: new PIXI.Container(), fog: new PIXI.Container(), cells: [], fogCells: [],
+            sea: new PIXI.Container(), fogSea: new PIXI.Container(), seaCells: [], seaKey: '', seaBuilt: '',
             groutKey: '', fogKey: '', tilesBuilt: null, fogBuilt: null, cut: null, cutKey: ''}
-        this.groundLayer.addChild(g.tiles, g.fog)
+        this.groundLayer.addChild(g.tiles, g.sea, g.fog, g.fogSea)
         return g
     },
     dropGround() {
@@ -270,7 +274,7 @@ const gpuRenderer = {
         this.ground = null
         if (!g) return
         this.dropLight(g)
-        for (const layer of [g.tiles, g.fog]) {
+        for (const layer of [g.tiles, g.sea, g.fog, g.fogSea]) {
             this.groundLayer.removeChild(layer)
             layer.destroy({children: true})
         }
@@ -317,8 +321,16 @@ const gpuRenderer = {
     },
     // What the Canvas 2D draw puts on each cell (Grid.drawHexagons / drawFogOfWar's choice): {i, j, c (centre), kind:
     // 'neutral' / 'owned' (in the grout, its tile), 'unknown' (a fog tile, no grout) or 'fog' (fogged), source (its canvas)}.
+    // TASK-2015: seaCells: the flooded ones among them, what of the sea is drawn over their stone (drawSeaTile; syncSea):
+    // {i, j, c, place: 0..8, depth, lighter, mist: the fog's mist, -1 in view}.
     groundCells(board) {
-        const L = atmosphericLighting, T = L.TILE, cells = [], fogCells = []
+        const L = atmosphericLighting, T = L.TILE, cells = [], fogCells = [], seaCells = []
+        let look = null // (a dry board never asks)
+        const sea = (i, j, cell, c, mist) => {
+            if (!L.seaShown(board, cell)) return
+            const {depth, lighter} = (look ||= floodLook()).cells[i][j]
+            seaCells.push({i, j, c, place: L.seaPlace(i, j), depth, lighter, mist})
+        }
         const concept = L.cellsReady(), level = concept ? T.cells.levels[T.cells.levels.length - 1] : undefined
         const neutral = this.keptSources('neutral'), fog = this.keptSources('fog'), owned = this.keptSources('owned')
         const fogSource = hexagon => {
@@ -331,10 +343,13 @@ const gpuRenderer = {
                 if (cell.building.isMapEdge) continue
                 const observed = board.observedHexagon(cell)
                 if (isFogOfWar && !board.fogOfWar[i][j] && !observed) {
-                    fogCells.push({i, j, c: cell.hexagon.calcPos(), kind: 'fog', source: fogSource(cell.hexagon)})
+                    const c = cell.hexagon.calcPos()
+                    fogCells.push({i, j, c, kind: 'fog', source: fogSource(cell.hexagon)})
+                    sea(i, j, cell, c, L.fogIndex(cell.hexagon))
                     continue
                 }
                 const hexagon = observed || cell.hexagon, c = hexagon.calcPos()
+                sea(i, j, cell, c, hexagon.unknown ? L.fogIndex(hexagon) : -1)
                 if (hexagon.unknown)
                     fogCells.push({i, j, c, kind: 'unknown', source: fogSource(hexagon)})
                 else if (hexagon.playerColor === 0) {
@@ -346,7 +361,7 @@ const gpuRenderer = {
                     cells.push({i, j, c, kind: 'owned', source: this.keptSource(owned, fill + index, () => L.ownedTile(index, fill))})
                 }
             }
-        return {cells, fogCells}
+        return {cells, fogCells, seaCells}
     },
     // The frame's cells (groundCells, once a frame: the cut and the GPU draw the same), keys of the grout's and the fog's cell
     // sets (FNV of their coordinates) and of their textures (the source canvases' numbers too).
@@ -357,7 +372,7 @@ const gpuRenderer = {
         if (g.cellsFrame === frame && frame !== undefined && g.cellsBoard === board) return g
         g.cellsFrame = frame
         g.cellsBoard = board
-        const {cells, fogCells} = this.groundCells(board)
+        const {cells, fogCells, seaCells} = this.groundCells(board)
         const key = (list, sources) => {
             let h = 0x811c9dc5
             for (const c of list) {
@@ -371,11 +386,15 @@ const gpuRenderer = {
         }
         g.cells = cells
         g.fogCells = fogCells
+        g.seaCells = seaCells
         g.groutKey = key(cells, false)
         g.fogKey = key(fogCells, false)
         g.tilesKey = key(cells, true) + '|' + key(fogCells, true)
         // TASK-1752: the stone cells (the light's clip, clipLight).
         g.stoneKey = key(cells.filter(c => c.kind === 'neutral'), false)
+        // (a sea tile's place is its cell's)
+        g.seaKey = seaCells.length + ':' + seaCells.reduce((h, c) => Math.imul(Math.imul(Math.imul(h ^ c.i, 16777619) ^ c.j, 16777619) ^
+            (c.depth << 6 | c.lighter | c.mist + 1 << 8), 16777619), 0x811c9dc5)
         this.groundWork.cells = cells.length + fogCells.length
         return g
     },
@@ -405,6 +424,7 @@ const gpuRenderer = {
             this.buildGround(g, g.fog, g.fogCells, true, used)
             this.releaseTextures(used)
         }
+        this.syncSea(g)
         const k = this.farAmount(), scale = canvas.scale
         // TASK-1751: the light (the sun texture and the lamps' sprites composited, syncLight).
         const light = this.syncLight(g, board)
@@ -425,7 +445,167 @@ const gpuRenderer = {
                 u.uShrink = 1 - T.trim.far.shrink * k
                 u.uFar = T.trim.far.alpha * k
             }
+        for (const layer of [g.sea, g.fogSea])
+            for (const {shader: {uniforms: u}} of layer.children) {
+                if (light) Object.assign(u, {uLightMap: light.map, uLightGain: light.gain, uLightRect: light.rect})
+                u.uLightOn = light && layer === g.sea ? 1 : 0
+                u.uScale = scale
+            }
     },
+    // TASK-2015: THE SEA ON THE GPU. A flooded cell stays in the ground's meshes, as Canvas 2D keeps it in the grout; over them lies a
+    // mesh of the sea's hexagons (TILE.sea.radius), over the fog's one of the fogged ones: atmosphericLighting.drawSeaTile's tile, blend,
+    // darkening and mist worked out at each pixel (SEA_FRAGMENT), so a draw call each however many kinds of cells there are.
+    // Their two textures: the 27 tiles at the largest level (a row a depth, mipmapped as the ground's), made at the first sea cell,
+    // and the fog's mists, at the first fogged one; kept from board to board (an online game has a new one every turn) until one
+    // without sea.
+    seaTextures: null,
+    syncSea(g) {
+        if (g.seaBuilt === g.seaKey) return
+        g.seaBuilt = g.seaKey
+        ++this.groundWork.rebuilds
+        for (const layer of [g.sea, g.fogSea])
+            for (const child of layer.removeChildren()) child.destroy()
+        if (!g.seaCells.length || this.seaTextures?.radius !== basis.r) this.dropSeaTextures()
+        for (const layer of [g.sea, g.fogSea]) {
+            const list = g.seaCells.filter(c => c.mist >= 0 === (layer === g.fogSea))
+            if (!list.length) continue
+            layer.addChild(this.seaMesh(list, layer === g.fogSea))
+            ++this.groundWork.meshes
+        }
+    },
+    // One texture of count canvases (make(n): a raster with its hexagon's centre cx, cy), columns a row, a clear margin between them
+    // for the mipmaps: {texture, at: each one's centre in it, scale: its pixels per world unit}.
+    seaSheet(count, columns, make) {
+        const surface = document.createElement('canvas'), at = []
+        let g, step, scale
+        for (let n = 0; n < count; ++n) {
+            const tile = make(n), x = n % columns, y = Math.floor(n / columns)
+            if (!g) {
+                step = tile.width + 48
+                scale = tile.rasterScale
+                surface.width = columns * step
+                surface.height = Math.ceil(count / columns) * step
+                g = surface.getContext('2d')
+            }
+            g.drawImage(tile, x * step + 24, y * step + 24)
+            at.push([x * step + 24 + tile.cx, y * step + 24 + tile.cy])
+        }
+        ++this.groundWork.uploads
+        return {count, at, scale, width: surface.width, height: surface.height,
+            texture: new PIXI.Texture(new PIXI.BaseTexture(surface, {mipmap: PIXI.MIPMAP_MODES.ON, scaleMode: PIXI.SCALE_MODES.LINEAR}))}
+    },
+    dropSeaTextures() {
+        this.seaTextures?.tiles.texture.destroy(true)
+        this.seaTextures?.mist?.texture.destroy(true)
+        this.seaTextures = null
+    },
+    seaMesh(list, fogged) {
+        const L = atmosphericLighting, {sea: S, cells: {levels}} = L.TILE, sheets = this.seaTextures ||= {radius: basis.r}
+        // (a tile's hexagon cut a little wider than it is drawn: its edge is the shader's)
+        const tiles = sheets.tiles ||= this.seaSheet(27, 9, n => L.seaTexture(n, levels[levels.length - 1], 1.05 * basis.r))
+        const count = L.neutralCount()
+        if (fogged && sheets.mist?.count !== count) {
+            sheets.mist?.texture.destroy(true)
+            sheets.mist = this.seaSheet(count, 3, n => L.seaMist(n))
+        }
+        const mist = fogged ? sheets.mist : null, rgb = css => css.map(v => v / 255)
+        const geometry = this.hexagonGeometry(list, {
+            aTile: [2, c => tiles.at[c.depth * 9 + c.place]],
+            aMist: [2, c => mist ? mist.at[c.mist] : [0, 0]],
+            // (its sides from the lower right on; the shader's edges, like aOpen's, from the top)
+            aLighter: [1, c => [(c.lighter << 2 | c.lighter >> 4) & 63]],
+            aColor: [3, c => rgb(S.blend.colors[c.depth])]
+        })
+        return new PIXI.Mesh(geometry, PIXI.Shader.from(this.SEA_VERTEX, this.SEA_FRAGMENT, {
+            uTiles: tiles.texture, uTilesSize: [tiles.width, tiles.height, tiles.scale], uLodBias: this.GROUND_LOD_BIAS,
+            uMist: mist ? mist.texture : PIXI.Texture.EMPTY, uMistSize: mist ? [mist.width, mist.height, mist.scale] : [1, 1, 1],
+            uRadius: S.radius * basis.r, uCellRadius: basis.r, uScale: canvas.scale, uBlend: [S.blend.from, S.blend.reach, S.blend.alpha],
+            uFog: fogged ? [...rgb(L.FOG.sea.color.split(',')), L.FOG.sea.alpha] : [0, 0, 0, 0],
+            uLightMap: PIXI.Texture.WHITE, uLightGain: PIXI.Texture.EMPTY, uLightRect: [0, 0, 1, 1], uLightOn: 0}))
+    },
+    SEA_VERTEX: `
+        precision highp float;
+        attribute vec2 aCorner;
+        attribute vec2 aPush;
+        attribute vec2 aCenter;
+        attribute float aOpen;
+        attribute vec2 aTile;
+        attribute vec2 aMist;
+        attribute float aLighter;
+        attribute vec3 aColor;
+        uniform mat3 projectionMatrix;
+        uniform mat3 translationMatrix;
+        uniform float uRadius;
+        uniform float uScale;
+        varying vec2 vOffset;
+        varying vec2 vWorld;
+        varying float vOpen;
+        varying vec2 vTile;
+        varying vec2 vMist;
+        varying float vLighter;
+        varying vec3 vColor;
+        void main() {
+            vec2 d = aCorner * uRadius + aPush * (2.0 / uScale);
+            gl_Position = vec4((projectionMatrix * translationMatrix * vec3(aCenter + d, 1.0)).xy, 0.0, 1.0);
+            vOffset = d;
+            vWorld = aCenter + d;
+            vOpen = aOpen;
+            vTile = aTile;
+            vMist = aMist;
+            vLighter = aLighter;
+            vColor = aColor;
+        }`,
+    SEA_FRAGMENT: `
+        precision highp float;
+        varying vec2 vOffset;
+        varying vec2 vWorld;
+        varying float vOpen;
+        varying vec2 vTile;
+        varying vec2 vMist;
+        varying float vLighter;
+        varying vec3 vColor;
+        uniform sampler2D uTiles;
+        uniform vec3 uTilesSize;
+        uniform sampler2D uMist;
+        uniform vec3 uMistSize;
+        uniform float uLodBias;
+        uniform float uRadius;
+        uniform float uCellRadius;
+        uniform float uScale;
+        uniform vec3 uBlend;
+        uniform vec4 uFog;
+        uniform sampler2D uLightMap;
+        uniform sampler2D uLightGain;
+        uniform vec4 uLightRect;
+        uniform float uLightOn;
+        const float H = 0.8660254037844386;
+        void main() {
+            vec2 d = vOffset, n = vec2(0.0, -1.0);
+            // Edge by edge from the top, clockwise: cov: the hexagon's cover across an edge with no sea beyond (as the ground's
+            // cover()); keep: what the blend leaves of the tile (atmosphericLighting.seaBlend).
+            float cov = 1.0, keep = 1.0, open = vOpen + 0.5, lighter = vLighter + 0.5;
+            for (int q = 0; q < 6; ++q) {
+                float x = dot(d, n);
+                if (mod(floor(open), 2.0) > 0.5) cov = min(cov, clamp(0.5 - (x - uRadius * H) * uScale, 0.0, 1.0));
+                if (mod(floor(lighter), 2.0) > 0.5) keep *= smoothstep(uBlend.x, uBlend.y, H - x / uCellRadius);
+                open *= 0.5;
+                lighter *= 0.5;
+                n = vec2(0.5 * n.x - H * n.y, H * n.x + 0.5 * n.y);
+            }
+            vec4 t = texture2D(uTiles, (vTile + d * uTilesSize.z) / uTilesSize.xy, uLodBias);
+            vec3 col = mix(t.rgb / max(t.a, 0.0001), vColor, uBlend.z * (1.0 - keep));
+            // In fog: darkened (fogOver), under its mist (seaMist, premultiplied).
+            col = mix(col, uFog.rgb, uFog.a);
+            vec4 mist = texture2D(uMist, (vMist + d * uMistSize.z) / uMistSize.xy, uLodBias);
+            if (uFog.a > 0.0) col = mist.rgb + col * (1.0 - mist.a);
+            // The light, as on the stone (GROUND_FRAGMENT).
+            if (uLightOn > 0.5) {
+                vec2 uv = (vWorld - uLightRect.xy) / uLightRect.zw;
+                col *= texture2D(uLightMap, uv).rgb;
+                col = min(vec3(1.0), col / max(vec3(1.0) - texture2D(uLightGain, uv).rgb, vec3(0.0001)));
+            }
+            gl_FragColor = vec4(col * cov, cov);
+        }`,
     // The tile edge's width in raster pixels of the raster the Canvas 2D draw takes at the zoom (tileEdge).
     TILE_EDGE_TEXELS: 1.2,
     // Device pixels the Canvas 2D draw's tile edge spans at scale: TILE_EDGE_TEXELS pixels of the raster it draws (a concept
@@ -1364,22 +1544,29 @@ const gpuRenderer = {
     // device pixel, sampled on 4 sub-scanlines a pixel with each one's exact x cover (Skia's supersampled path scan), else as
     // a hairline whose alpha is its width (Skia draws such thin AA strokes so); the stroke composited over the fill. The bar
     // shows the pixels Canvas 2D draws it with at any scale and sub-pixel phase (but in the round corners), with no texture and
-    // no record made again when the camera moves. A pending box's heart (two cubics clipped to the box) is filled by the
-    // shader too (heartCover). false: not such a bar (rounded corners, other lines, an alpha): baked (bakeShape).
+    // no record made again when the camera moves. The '+' of a pending box is four more boxes without a stroke (its dark rim, then
+    // its green: HealthBar.markBoxes), after all the bar's boxes. false: not such a bar (rounded corners, other lines, an alpha):
+    // baked (bakeShape).
     barOp(rec, owner, t) {
         const real = rec.real, rects = owner && owner.rects
         if (!Array.isArray(rects) || !rects.length || real.globalAlpha !== 1 || real.lineJoin !== 'round' || real.lineCap !== 'round') return false
-        const boxes = [], mark = owner.pendingMarkColor ? this.barColor(owner.pendingMarkColor) : null
+        const boxes = [], marks = []
         for (const r of rects) {
             const c = r.cornerRadius
             if (r.light || c && (c[0] || c[1] || c[2] || c[3])) return false
-            if (r.pending && (typeof owner.drawPendingMark !== 'function' || !mark || !(r.strokeWidth > 0))) return false
             const x0 = r.x, y0 = r.y, x1 = r.x + r.width, y1 = r.y + r.height, sw = r.strokeWidth || 0
             if (![x0, y0, x1, y1, sw].every(Number.isFinite) || !(x1 >= x0 && y1 >= y0)) return false
             const fill = r.color ? this.barColor(r.color) : null, stroke = sw > 0 ? this.barColor(r.strokeColor) : null
             if (r.color && !fill || sw > 0 && !stroke) return false
-            boxes.push({x0, y0, x1, y1, h: sw / 2, fill, stroke, mark: r.pending ? mark : null})
+            boxes.push({x0, y0, x1, y1, h: sw / 2, fill, stroke})
+            if (r.pending)
+                for (const b of HealthBar.markBoxes(r)) {
+                    const color = this.barColor(b.color)
+                    if (!color) return false
+                    marks.push({x0: b.x0, y0: b.y0, x1: b.x1, y1: b.y1, h: 0, fill: color, stroke: null})
+                }
         }
+        boxes.push(...marks)
         this.flushVector(rec)
         rec.ops.push({bar: boxes, volatile: false, m: [t.a, t.b, t.c, t.d, t.e, t.f]})
         return true
@@ -1404,11 +1591,11 @@ const gpuRenderer = {
         return v
     },
     // TASK-1764 (THE ENTITY BATCH). The entity layers' sprites and bars drawn by one Pixi batch renderer (a BatchRenderer with
-    // ENTITY_VERTEX, ENTITY_FRAGMENT and six more numbers a vertex), so a bar between two sprites ends no draw call (each bar was
+    // ENTITY_VERTEX, ENTITY_FRAGMENT and five more numbers a vertex), so a bar between two sprites ends no draw call (each bar was
     // a mesh, a draw call of its own: 54-85 a frame). A vertex: its device position, uv, colour (a sprite's tint and alpha; a
     // bar's fill), texture index (-1: a bar) and aRect (a sprite: the uv box its samples are clamped to, its image's in an atlas
-    // page: entityTexture; a bar: its box in device pixels), aStroke and aMark (a bar's colours).
-    ENTITY_VERTEX_SIZE: 12,
+    // page: entityTexture; a bar: its box in device pixels), aStroke (a bar's outline colour).
+    ENTITY_VERTEX_SIZE: 11,
     // The textures a draw call picks from: the images are in a page or two, the others are the baked looks and rasters of live
     // parts (more of those: another draw call). Pixi's 32 make its fragment shader pick among 32 at every pixel.
     ENTITY_TEXTURES: 4,
@@ -1434,14 +1621,13 @@ const gpuRenderer = {
                     f32[aIndex + 3] = uvs[k + 1]
                     if (bar) {
                         const q = k >> 3, r = q * 4
-                        u32[aIndex + 4] = bar.colours[q * 3]
+                        u32[aIndex + 4] = bar.colours[q * 2]
                         f32[aIndex + 5] = -1
                         f32[aIndex + 6] = bar.rects[r]
                         f32[aIndex + 7] = bar.rects[r + 1]
                         f32[aIndex + 8] = bar.rects[r + 2]
                         f32[aIndex + 9] = bar.rects[r + 3]
-                        u32[aIndex + 10] = bar.colours[q * 3 + 1]
-                        u32[aIndex + 11] = bar.colours[q * 3 + 2]
+                        u32[aIndex + 10] = bar.colours[q * 2 + 1]
                     }
                     else {
                         u32[aIndex + 4] = colour
@@ -1451,7 +1637,6 @@ const gpuRenderer = {
                         f32[aIndex + 8] = box ? box[2] : 1
                         f32[aIndex + 9] = box ? box[3] : 1
                         u32[aIndex + 10] = 0
-                        u32[aIndex + 11] = 0
                     }
                     aIndex += size
                 }
@@ -1466,7 +1651,7 @@ const gpuRenderer = {
                 this.addAttribute('aVertexPosition', this._buffer, 2, false, F).addAttribute('aTextureCoord', this._buffer, 2, false, F)
                     .addAttribute('aColor', this._buffer, 4, true, B).addAttribute('aTextureId', this._buffer, 1, false, F)
                     .addAttribute('aRect', this._buffer, 4, false, F).addAttribute('aStroke', this._buffer, 4, true, B)
-                    .addAttribute('aMark', this._buffer, 4, true, B).addIndex(this._indexBuffer)
+                    .addIndex(this._indexBuffer)
             }
         }
         // imageBatch: the buildings' and the bloom's sprites (most of the entities' pixels, never a bar among them) without the
@@ -1476,6 +1661,12 @@ const gpuRenderer = {
             batch.geometryClass = EntityGeometry
             batch.vertexSize = size
             batch.setShaderGenerator({vertex: this.ENTITY_VERTEX, fragment: this.ENTITY_FRAGMENT + (bars ? this.BAR_FRAGMENT : this.IMAGE_MAIN)})
+            // TASK-2016: mipmapped images (the coast's pictures, syncCoast; an atlas page has no mipmaps, so no bias) read as sharp far
+            // out as Canvas 2D's drawImage draws them, as the ground's tiles are.
+            if (!bars) {
+                const generator = batch.shaderGenerator, sample = generator.generateSampleSrc
+                generator.generateSampleSrc = count => sample.call(generator, count).replaceAll('vTextureCoord)', `vTextureCoord, ${this.GROUND_LOD_BIAS.toFixed(1)})`)
+            }
             batch.contextChange()
             renderer.plugins[name] = batch
         }
@@ -1489,10 +1680,10 @@ const gpuRenderer = {
     // A bar op's display object: a quad per box (the box grown by its half line width and 1.5 device pixels), put into the
     // entity batch at the camera of each frame; its transform the op's (the caller's).
     barObject(op) {
-        const n = op.bar.length, rects = new Float32Array(n * 4), colours = new Uint32Array(n * 3), indices = new Uint16Array(n * 6)
+        const n = op.bar.length, rects = new Float32Array(n * 4), colours = new Uint32Array(n * 2), indices = new Uint16Array(n * 6)
         const byte = v => Math.round(v * 255), pack = c => c ? (byte(c[0]) | byte(c[1]) << 8 | byte(c[2]) << 16 | byte(c[3]) << 24) >>> 0 : 0
         op.bar.forEach((b, k) => {
-            colours.set([pack(b.fill), pack(b.stroke), pack(b.mark)], k * 3)
+            colours.set([pack(b.fill), pack(b.stroke)], k * 2)
             indices.set([0, 1, 2, 0, 2, 3].map(i => k * 4 + i), k * 6)
         })
         const element = {_texture: PIXI.Texture.WHITE, vertexData: new Float32Array(n * 8), uvs: new Float32Array(n * 8), indices,
@@ -1524,7 +1715,6 @@ const gpuRenderer = {
         attribute float aTextureId;
         attribute vec4 aRect;
         attribute vec4 aStroke;
-        attribute vec4 aMark;
         uniform mat3 projectionMatrix;
         uniform mat3 translationMatrix;
         uniform vec4 tint;
@@ -1534,7 +1724,6 @@ const gpuRenderer = {
         varying vec2 vDev;
         varying vec4 vRect;
         varying vec4 vStroke;
-        varying vec4 vMark;
         void main() {
             gl_Position = vec4((projectionMatrix * translationMatrix * vec3(aVertexPosition, 1.0)).xy, 0.0, 1.0);
             vTextureCoord = aTextureCoord;
@@ -1543,7 +1732,6 @@ const gpuRenderer = {
             vDev = aVertexPosition;
             vRect = aRect;
             vStroke = aStroke;
-            vMark = aMark;
         }`,
     // A sprite: its texture (%forloop%: Pixi's pick by vTextureId, sampled at vTextureCoord, here the clamped uv) times its
     // colour. A bar (vTextureId -1): barOp's boxes.
@@ -1555,7 +1743,6 @@ const gpuRenderer = {
         varying vec2 vDev;
         varying vec4 vRect;
         varying vec4 vStroke;
-        varying vec4 vMark;
         uniform sampler2D uSamplers[%count%];
         vec4 spriteColor(vec2 vTextureCoord) {
             vec4 color;
@@ -1602,63 +1789,6 @@ const gpuRenderer = {
             k *= 1.0 - min(1.0, tent(p.y - r.y) * span(r.x - E, r.x, p.x)) * w;
             return 1.0 - k;
         }
-        // A pending box's heart (HealthBar.drawPendingMark: two cubics, clipped to the box inside its rim), filled as Skia's
-        // analytic scan does (SkAnalyticCubicEdge): each cubic cut at its y extremum (a fixed t of this shape: HEART_T), a piece
-        // drawn as 2..64 lines (a count of its curvature in device pixels), the y of each line's ends snapped to 1/4 pixel, the
-        // exact area of that outline in the pixel, times the clip box's cover. The right cubic is the left one's mirror.
-        const float HEART_T = 0.802958;
-        vec2 cubic(vec2 a, vec2 b, vec2 c, vec2 d, float t) {
-            float u = 1.0 - t;
-            return u * u * u * a + 3.0 * u * u * t * b + 3.0 * u * t * t * c + t * t * t * d;
-        }
-        // The integral of clamp(v, 0, 1) from 0 to v.
-        float ramp(float v) { return v <= 0.0 ? 0.0 : v < 1.0 ? 0.5 * v * v : v - 0.5; }
-        // The signed area of the pixel (0..1, 0..1) right of the line from a to b, within the line's own rows.
-        float lineArea(vec2 a, vec2 b) {
-            float y0 = clamp(a.y, 0.0, 1.0), y1 = clamp(b.y, 0.0, 1.0);
-            if (y0 == y1) return 0.0;
-            float k = (b.x - a.x) / (b.y - a.y), v0 = 1.0 - (a.x + (y0 - a.y) * k), v1 = 1.0 - (a.x + (y1 - a.y) * k);
-            float mean = abs(v1 - v0) < 0.001 ? clamp(0.5 * (v0 + v1), 0.0, 1.0) : (ramp(v1) - ramp(v0)) / (v1 - v0);
-            return (y1 - y0) * mean;
-        }
-        float heartBend(float a, float b, float c, float d) {
-            return max(abs(floor((a * 8.0 - b * 15.0 + c * 6.0 + d) * 9.5)), abs(floor((a + b * 6.0 - c * 15.0 + d * 8.0) * 9.5)));
-        }
-        // The lines Skia draws a cubic piece as (its diff_to_shift).
-        float heartLines(vec2 a, vec2 b, vec2 c, vec2 d) {
-            float dx = heartBend(a.x, b.x, c.x, d.x), dy = heartBend(a.y, b.y, c.y, d.y);
-            float dist = floor((max(dx, dy) + floor(min(dx, dy) * 0.5) + 16.0) / 32.0);
-            return dist < 2.0 ? 2.0 : dist < 8.0 ? 4.0 : dist < 32.0 ? 8.0 : dist < 128.0 ? 16.0 : dist < 512.0 ? 32.0 : 64.0;
-        }
-        // One piece's area in the pixel at o, and in the pixel mirrored about cx (its left edge at mx).
-        vec2 heartPiece(vec2 a, vec2 b, vec2 c, vec2 d, vec2 o, float mx) {
-            float n = heartLines(a, b, c, d);
-            vec2 area = vec2(0.0), q = vec2(a.x, floor((a.y - o.y) * 4.0 + 0.5) * 0.25);
-            for (int i = 1; i <= 64; ++i) {
-                if (float(i) > n) break;
-                vec2 e = cubic(a, b, c, d, float(i) / n);
-                e.y = floor((e.y - o.y) * 4.0 + 0.5) * 0.25;
-                area += vec2(lineArea(vec2(q.x - o.x, q.y), vec2(e.x - o.x, e.y)), lineArea(vec2(q.x - mx, q.y), vec2(e.x - mx, e.y)));
-                q = e;
-            }
-            return area;
-        }
-        float heartCover(vec4 r, float h, vec2 p) {
-            float x = r.x + h, y = r.y + h, w = r.z - r.x - 2.0 * h, hh = r.w - r.y - 2.0 * h;
-            if (w <= 0.0 || hh <= 0.0) return 0.0;
-            float clip = span(x, x + w, p.x) * span(y, y + hh, p.y);
-            if (clip <= 0.0) return 0.0;
-            float cx = x + w * 0.5, cy = y + hh * 0.5, s = w * 0.86, top = cy - s * 0.3;
-            vec2 a = vec2(cx, cy + s * 0.45), b = vec2(cx - s * 0.6, cy + s * 0.02), c = vec2(cx - s * 0.55, top - s * 0.32), d = vec2(cx, top + s * 0.02);
-            vec2 ab = mix(a, b, HEART_T), bc = mix(b, c, HEART_T), cd = mix(c, d, HEART_T);
-            vec2 abc = mix(ab, bc, HEART_T), bcd = mix(bc, cd, HEART_T), m = mix(abc, bcd, HEART_T);
-            vec2 o = p - 0.5;
-            float mx = 2.0 * cx - p.x - 0.5;
-            vec2 area = heartPiece(a, ab, abc, m, o, mx) + heartPiece(m, bcd, cd, d, o, mx);
-            float y0 = floor((d.y - o.y) * 4.0 + 0.5) * 0.25, y1 = floor((a.y - o.y) * 4.0 + 0.5) * 0.25;
-            area += vec2(lineArea(vec2(cx - o.x, y0), vec2(cx - o.x, y1)), lineArea(vec2(cx - mx, y0), vec2(cx - mx, y1)));
-            return min(1.0, abs(area.x) + abs(area.y)) * clip;
-        }
         vec4 barColor() {
             // (the pixel's centre: the interpolated device position is off by up to ~0.01 px at these magnitudes, enough to flip
             // a sub-scanline sample at a knife edge; snapped, it is exact)
@@ -1671,11 +1801,6 @@ const gpuRenderer = {
             float fa = f * vColor.a, sa = s * vStroke.a;
             vec3 col = vStroke.rgb * sa + vColor.rgb * fa * (1.0 - sa);
             float al = sa + fa * (1.0 - sa);
-            if (vMark.a > 0.0) {
-                float ma = clamp(heartCover(r, h, p), 0.0, 1.0) * vMark.a;
-                col = vMark.rgb * ma + col * (1.0 - ma);
-                al = ma + al * (1.0 - ma);
-            }
             return vec4(col, al);
         }
         void main() {
@@ -2047,14 +2172,16 @@ const gpuRenderer = {
     // Off (retainEntities false): every frame records the passes as before (TASK-1752).
     retainEntities: true,
     retained: null,
-    retainWork: {frames: 0, records: 0, cells: 0, changed: 0, stale: 0, full: 0, bloom: 0, sprites: 0, rasters: 0, released: 0, bars: 0},
-    // The retained layers' world-space containers (made once): buildings (rendered with the frame's into the buildings' texture),
+    retainWork: {frames: 0, records: 0, cells: 0, changed: 0, stale: 0, full: 0, bloom: 0, coast: 0, sprites: 0, rasters: 0, released: 0, bars: 0},
+    // The retained layers' world-space containers (made once): buildings (the coast, then the cells'; rendered with the frame's into
+    // the buildings' texture),
     // bloom, units (the units pass's cells, then the bars', then the town glows') and, over the live parts, texts (placeText).
     retainedLayers() {
         if (this.retainedRoots) return this.retainedRoots
         const R = {buildings: new PIXI.Container(), bloom: new PIXI.Container(), units: new PIXI.Container(), texts: new PIXI.Container(),
+            coast: new PIXI.Container(),
             cells: {buildings: new PIXI.Container(), units: new PIXI.Container(), bars: new PIXI.Container(), glow: new PIXI.Container()}}
-        R.buildings.addChild(R.cells.buildings)
+        R.buildings.addChild(R.coast, R.cells.buildings)
         R.units.addChild(R.cells.units, R.cells.bars, R.cells.glow)
         return this.retainedRoots = R
     },
@@ -2063,7 +2190,8 @@ const gpuRenderer = {
         const o = typeof otherSettings !== 'undefined' ? otherSettings : {}
         return [board.arr.length, board.arr[0].length, basis.r, typeof assets !== 'undefined' ? assets.size : 0, !!o.alwaysDisplayHPBar,
             !!o.alwaysDisplayMovesBar, !!o.atmosphericVisuals, !!o.usePolishedSprites, typeof gameSettings !== 'undefined' && gameSettings.drawFogLandmarks === true,
-            typeof isFogOfWar !== 'undefined' && !!isFogOfWar].join('|')
+            typeof isFogOfWar !== 'undefined' && !!isFogOfWar,
+            typeof seaPictures !== 'undefined' && seaPictures.ready()].join('|')
     },
     RETAIN_SEGMENTS: ['buildings', 'units', 'bars', 'glow'],
     // Called by Grid.drawGpuBoard after beginEntities: the cells of range compared (all of them the first time) and recorded
@@ -2075,7 +2203,7 @@ const gpuRenderer = {
         const key = this.retainedKey(board)
         if (!S || S.board !== board || S.key !== key) {
             if (S) this.dropRetained()
-            S = this.retained = {board, key, cells: new Map(), bloom: null, texts: new Map(), info: new Set(), last: null, range: null, scratch: [], frame: null}
+            S = this.retained = {board, key, cells: new Map(), bloom: null, coast: null, texts: new Map(), info: new Set(), last: null, range: null, scratch: [], frame: null}
         }
         ++RW.frames
         const cam = {a: t.a, b: t.b, c: t.c, d: t.d, e: t.e, f: t.f, lod: !!board.lod}
@@ -2139,6 +2267,7 @@ const gpuRenderer = {
             if (!S.bloom || F.changed || F.full) this.syncBloom(board, cam, rec)
         }
         else if (S.bloom) this.dropRecord(S.bloom), S.bloom = null
+        this.syncCoast(board, cam, rec)
         // Visible: the cells of range, as the passes draw them (a record made this frame was shown by the range before: recordCell;
         // a new range shows and hides the cells it gained and lost).
         const was = S.range
@@ -2190,6 +2319,38 @@ const gpuRenderer = {
         let same = !!B && B.values.length === parts.length
         for (let k = 0; k < parts.length && same; ++k) same = Object.is(B.values[k], parts[k])
         if (!same) this.recordBloom(board, parts, cam, rec)
+    },
+    // TASK-2016: THE FLOOD'S COAST (floodCoastArt: the quiet shoreline, the sea's strokes, the wave, the waterfalls) ON THE GPU. A wave
+    // and a stroke reach over the cells beside their own, whose buildings they would cover as parts of a cell's record. So the whole
+    // board's are one record, recorded again when what the flood shows on a cell changes (Grid.floodStates, by which the Canvas 2D
+    // board follows it too: the round, the sea, fog): the coast under every building, lit with them; the waterfalls in
+    // fallsLayer, over the slab's sides and under the cells. Its pictures are made once for the closest zoom and mipmapped, so no
+    // camera move records it.
+    syncCoast(board, cam, rec) {
+        const S = this.retained, now = board.floodStates(), was = S.coast
+        if (was ? was.states === now || was.states.length === now.length && now.every((number, k) => number === was.states[k]) : !now.some(Boolean)) {
+            if (was) was.states = now
+            return
+        }
+        // (the new sprites before the old ones are dropped: a picture both draw stays on the GPU)
+        const C = S.coast = {states: now, segs: {}, dep: false, cam}, roots = this.retainedLayers()
+        const px = basis.r * this.bakeScale(rec.real.getTransform()) / this.BAKE_FACTOR, segs = {coast: [], falls: []}
+        this.flushVector(rec)
+        const saved = rec.ops
+        rec.own = true
+        try {
+            rec.ops = segs.coast
+            board.drawFloodCoast(rec.context, {i0: 0, i1: board.arr.length, j0: 0, j1: board.arr[0].length}, px)
+            rec.ops = segs.falls
+            floodCoastArt.drawFalls(rec.context, () => false, px)
+        } finally {
+            rec.own = false
+            rec.ops = saved
+        }
+        for (const [seg, parent] of [['coast', roots.coast], ['falls', this.fallsLayer]])
+            if (segs[seg].length) C.segs[seg] = parent.addChild(this.retainedSprites(segs[seg], cam, 0, 0, C, 'buildings'))
+        if (was) this.dropRecord(was)
+        ++this.retainWork.coast
     },
     // Whether c's record (all its cells' parts) was made at a camera other than cam where that matters.
     retainedStale(c, cam) {
@@ -2426,6 +2587,7 @@ const gpuRenderer = {
         if (!S) return
         for (const c of S.cells.values()) this.dropRecord(c)
         if (S.bloom) this.dropRecord(S.bloom)
+        if (S.coast) this.dropRecord(S.coast)
         for (const text of S.texts.values()) this.dropRecord(text)
         this.retained = null
     },
@@ -2473,7 +2635,7 @@ const gpuRenderer = {
     // Whether the retained buildings draw anything this frame.
     retainedBuildings() {
         const roots = this.retainedRoots
-        return !!(roots && this.retained && this.retainEntities && roots.cells.buildings.children.some(b => b.visible))
+        return !!(roots && this.retained && this.retainEntities && (this.retained.coast?.segs.coast || roots.cells.buildings.children.some(b => b.visible)))
     },
     // syncEntities, each recorded frame: the retained layers follow the camera (shown only while retainEntities), the images
     // their sprites draw re-uploaded when their sources were drawn again (contentVersion), the frame's laid sprites counted.
@@ -2488,13 +2650,14 @@ const gpuRenderer = {
             if (!on) continue
             box.transform.setFromMatrix(new PIXI.Matrix(t.a, t.b, t.c, t.d, t.e, t.f))
         }
+        this.fallsLayer.visible = on
         if (!on) return
-        // The bloom's sprites shown when their world box meets the view (the whole board's lamps are recorded: the pass draws
-        // only those within reach of the canvas).
-        const bloom = S.bloom && S.bloom.segs && S.bloom.segs.bloom
-        if (bloom) {
-            const r = this.app.renderer, x0 = -t.e / t.a, y0 = -t.f / t.d, x1 = (r.width - t.e) / t.a, y1 = (r.height - t.f) / t.d
-            for (const sprite of bloom.children) {
+        // The bloom's and the coast's sprites shown when their world box meets the view (the whole board's are recorded: the pass
+        // draws only those within reach of the canvas).
+        const r = this.app.renderer, x0 = -t.e / t.a, y0 = -t.f / t.d, x1 = (r.width - t.e) / t.a, y1 = (r.height - t.f) / t.d
+        for (const all of [S.bloom?.segs?.bloom, S.coast?.segs.coast, S.coast?.segs.falls]) {
+            if (!all) continue
+            for (const sprite of all.children) {
                 const b = sprite.__box
                 sprite.visible = b[2] >= x0 && b[0] <= x1 && b[3] >= y0 && b[1] <= y1
             }
@@ -2524,7 +2687,7 @@ const gpuRenderer = {
         if (clip.meshKey !== g.stoneKey) {
             clip.meshKey = g.stoneKey
             for (const m of [clip.mapMesh, clip.gainMesh]) if (m) m.destroy()
-            const geometry = this.stoneGeometry(g)
+            const geometry = this.hexagonGeometry(g.cells.filter(c => c.kind === 'neutral'))
             const make = mode => new PIXI.Mesh(geometry, PIXI.Shader.from(this.STONE_VERTEX, this.STONE_FRAGMENT, {uLightMap: light.map,
                 uLightGain: light.gain, uLightRect: light.rect, uScale: light.scale, uRadius: basis.r, uMode: mode}))
             clip.mapMesh = clip.mapScene.addChild(make(0))
@@ -2537,25 +2700,29 @@ const gpuRenderer = {
         ++this.lightWork.clips
         return clip
     },
-    // The stone cells' hexagons (radius r) with skirts of two light pixels on their open edges (no stone cell across).
-    stoneGeometry(g) {
+    // The hexagons of cells ({i, j, c}), with skirts of two pixels on their open edges (none of cells across); extra: more
+    // attributes by name: [size, its values for a cell].
+    hexagonGeometry(cells, extra = {}) {
         const h = Math.sqrt(3) / 2, corners = [[-0.5, -h], [0.5, -h], [1, 0], [0.5, h], [-0.5, h], [-1, 0]]
         const normals = [[0, -1], [h, -0.5], [h, 0.5], [0, 1], [-h, 0.5], [-h, -0.5]]
-        const stone = g.cells.filter(c => c.kind === 'neutral'), set = new Set(stone.map(c => c.i + ',' + c.j))
+        const set = new Set(cells.map(c => c.i + ',' + c.j))
         const across = (c, q) => {
             const o = c.i & 1
             return [[c.i, c.j - 1], [c.i + 1, c.j - 1 + o], [c.i + 1, c.j + o], [c.i, c.j + 1], [c.i - 1, c.j + o], [c.i - 1, c.j - 1 + o]][q]
         }
         const corner = [], push = [], centre = [], open = [], index = []
+        const more = Object.entries(extra).map(([name, [size, of]]) => ({name, size, of, now: null, values: []}))
         let bits = 0
         const vertex = (c, q, nx, ny) => {
             corner.push(corners[q][0], corners[q][1])
             push.push(nx, ny)
             centre.push(c.c.x, c.c.y)
             open.push(bits)
+            for (const {values, now} of more) values.push(...now)
             return open.length - 1
         }
-        for (const c of stone) {
+        for (const c of cells) {
+            for (const attribute of more) attribute.now = attribute.of(c)
             const o = [0, 1, 2, 3, 4, 5].map(q => !set.has(across(c, q).join(',')))
             bits = o.reduce((b, x, q) => b + (x ? 1 << q : 0), 0)
             const v = open.length
@@ -2568,12 +2735,14 @@ const gpuRenderer = {
                 if (o[q1]) index.push(v + q1, b, vertex(c, q1, ...normals[q1]))
             }
         }
-        return new PIXI.Geometry()
+        const geometry = new PIXI.Geometry()
             .addAttribute('aCorner', new Float32Array(corner), 2)
             .addAttribute('aPush', new Float32Array(push), 2)
             .addAttribute('aCenter', new Float32Array(centre), 2)
             .addAttribute('aOpen', new Float32Array(open), 1)
             .addIndex(open.length > 65535 ? new Uint32Array(index) : new Uint16Array(index))
+        for (const {name, size, values} of more) geometry.addAttribute(name, new Float32Array(values), size)
+        return geometry
     },
     STONE_VERTEX: `
         precision highp float;

@@ -1800,18 +1800,17 @@ class AttackFx {
     // drawn) when the transform is not a plain scale and translation, or this frame made imageBudget images already.
     drawUnitImage(ctx, unit, image, dx, dy) {
         const t = ctx.getTransform()
-        // TASK-1491: the bar's pink pips follow hpIncrease; the image is remade when they change.
+        // TASK-1491: the bar's pending pips follow hpIncrease; the image is remade when they change.
         unit.syncHPBar?.()
         const rects = unit.hpBar?.rects, moves = unit.movesBar?.rects, pending = unit.hpBar?.paintedPending
         if (t.b !== 0 || t.c !== 0 || t.a <= 0 || t.d <= 0 || !rects || typeof document === 'undefined')
             return false
         let x0 = unit.pos.x, y0 = unit.pos.y, x1 = x0 + image.width, y1 = y0 + image.height
-        for (const list of [rects, moves || []])
-            for (const r of list) {
-                const w = r.strokeWidth || 0
-                x0 = Math.min(x0, r.x - w); y0 = Math.min(y0, r.y - w)
-                x1 = Math.max(x1, r.x + r.width + w); y1 = Math.max(y1, r.y + r.height + w)
-            }
+        for (const list of [rects, moves || []]) {
+            const b = HealthBar.reach(list)
+            x0 = Math.min(x0, b.x0); y0 = Math.min(y0, b.y0)
+            x1 = Math.max(x1, b.x1); y1 = Math.max(y1, b.y1)
+        }
         // device position of the box at rest, its phase (fraction of a device pixel)
         const X = t.a * x0 + t.e, Y = t.d * y0 + t.f, fx = X - Math.floor(X), fy = Y - Math.floor(Y)
         const showMoves = typeof shouldShowMovesBar === 'function' && shouldShowMovesBar(unit)
