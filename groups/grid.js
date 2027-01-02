@@ -887,7 +887,7 @@ class Grid extends SpritesGroup {
     // The GPU renderer records each cell's part on its own (gpuRenderer.recordCell).
     drawOtherCell(ctx, i, j, buildings, units, bars) {
         if (isFogOfWar && !this.fogOfWar[i][j]) {
-            if (buildings && this.spriteInPatchCells(this.arr[i][j].building) && !this.iconlessSea(ctx, this.arr[i][j]))
+            if (buildings && this.spriteInPatchCells(this.arr[i][j].building) && !this.iconlessSea(this.arr[i][j]))
                 this.drawFogLandmark(ctx, this.arr[i][j].building)
             if (units && this.fogPortalPreview(this.arr[i][j]))
                 this.arr[i][j].building.drawNextProduction(ctx)
@@ -895,7 +895,7 @@ class Grid extends SpritesGroup {
         }
         const cell = this.arr[i][j]
         if (!this.observedBuilding(cell)) {
-            if (buildings && this.spriteInPatchCells(cell.building) && !this.iconlessSea(ctx, cell)) cell.building.draw(ctx)
+            if (buildings && this.spriteInPatchCells(cell.building) && !this.iconlessSea(cell)) cell.building.draw(ctx)
             if (units && cell.building.hasBar && !this.lod && !this.healBarHidden(cell.building)) bars.push(cell.building)
             if (units && !this.lod) this.drawProductionSilhouette(ctx, cell.building)
         }
@@ -936,11 +936,10 @@ class Grid extends SpritesGroup {
         else if (building.isDemonPortal)
             building.drawNextProduction(ctx)
     }
-    // TASK-2008: a sea cell whose ground is drawn as the sea (atmosphericLighting.drawTile, in fog drawFog) has no icon. The GPU renderer's
-    // ground is still the old one (TASK-2015), so its recorded cells keep it.
-    iconlessSea(ctx, cell) {
-        return cell.building instanceof Sea && atmosphericLighting.seaShown(this, cell) &&
-            !(typeof gpuRenderer !== 'undefined' && gpuRenderer.recorder?.context === ctx)
+    // TASK-2008: a sea cell whose ground is drawn as the sea (atmosphericLighting.drawTile, in fog drawFog; TASK-2015: gpuRenderer.syncSea)
+    // has no icon.
+    iconlessSea(cell) {
+        return cell.building instanceof Sea && atmosphericLighting.seaShown(this, cell)
     }
     // TASK-2011: what the flood shows on each cell (floodCoastArt.states: a number a cell in board order), part of the stored board's
     // state: a round or a sea cell changes what its neighbours show too. All 0 where no sea is drawn as sea.
@@ -1036,12 +1035,12 @@ class Grid extends SpritesGroup {
         for (let i = i0; i < i1; ++i) {
             for (let j = range.j0; j < range.j1; ++j) {
                 if (isFogOfWar && !this.fogOfWar[i][j]) {
-                    if (this.spriteInPatchCells(this.arr[i][j].building) && !this.iconlessSea(ctx, this.arr[i][j]))
+                    if (this.spriteInPatchCells(this.arr[i][j].building) && !this.iconlessSea(this.arr[i][j]))
                         this.drawFogLandmark(ctx, this.arr[i][j].building)
                     continue
                 }
                 const cell = this.arr[i][j]
-                if (this.isCacheableBuilding(cell.building) && this.spriteInPatchCells(cell.building) && !this.iconlessSea(ctx, cell))
+                if (this.isCacheableBuilding(cell.building) && this.spriteInPatchCells(cell.building) && !this.iconlessSea(cell))
                     this.drawEntityBody(ctx, cell.building)
                 // Atmospheric units are drawn after the light map (drawStillUnits).
                 if (this.getStillUnit(cell) && !otherSettings.atmosphericVisuals)
@@ -6482,6 +6481,7 @@ class Grid extends SpritesGroup {
         let n = this.unitCellValues(i, j, out)
         const cell = this.arr[i][j], building = cell.building, fogged = isFogOfWar && !this.fogOfWar[i][j], pos = building.pos
         out[n++] = fogged; out[n++] = building; out[n++] = building.killed; out[n++] = pos && pos.x; out[n++] = pos && pos.y
+        out[n++] = this.iconlessSea(cell)
         if (fogged) {
             out[n++] = typeof StaticNature !== 'undefined' && building instanceof StaticNature ? cachedImages[building.bodyImageName] :
                 isFogLandmark(building) ? cachedImages[this.getEntityBodyImageName(building)] : null
@@ -6501,11 +6501,11 @@ class Grid extends SpritesGroup {
         return n
     }
     // TASK-1762: whether cell (i, j)'s gpuCellValues can change only with its building, unit, fog or owner (gpuRenderer.syncRetained
-    // compares those four alone then): no unit, and a building with no bar, production, lamp or portal, not observed.
+    // compares those four alone then): no unit, and a building with no bar, production, lamp or portal, neither it nor its hexagon observed.
     gpuCellInert(i, j) {
         const cell = this.arr[i][j], b = cell.building
         return !cell.unit.notEmpty() && !b.hasBar && !b.isDemonPortal && !b.isPreparingManufacture && !b.isBuildingProduction() &&
-            b.name !== 'goldmine' && b.name !== 'town' && !this.observedBuilding(cell)
+            b.name !== 'goldmine' && b.name !== 'town' && !this.observedBuilding(cell) && !this.observedHexagon(cell)
     }
     // The cells of range (a drawRange) compared with the values kept for them (unitCellVals): every cell that draws otherwise
     // now dirties the unit sectors it reaches (its centre's box grown by drawRange's margin and a column) and keeps its new

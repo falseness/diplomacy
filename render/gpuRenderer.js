@@ -261,8 +261,9 @@ const gpuRenderer = {
         if (g && g.board === board && g.radius === basis.r) return g
         this.dropGround()
         g = this.ground = {board, radius: basis.r, tiles: new PIXI.Container(), fog: new PIXI.Container(), cells: [], fogCells: [],
+            sea: new PIXI.Container(), fogSea: new PIXI.Container(), seaCells: [], seaKey: '', seaBuilt: '',
             groutKey: '', fogKey: '', tilesBuilt: null, fogBuilt: null, cut: null, cutKey: ''}
-        this.groundLayer.addChild(g.tiles, g.fog)
+        this.groundLayer.addChild(g.tiles, g.sea, g.fog, g.fogSea)
         return g
     },
     dropGround() {
@@ -270,7 +271,7 @@ const gpuRenderer = {
         this.ground = null
         if (!g) return
         this.dropLight(g)
-        for (const layer of [g.tiles, g.fog]) {
+        for (const layer of [g.tiles, g.sea, g.fog, g.fogSea]) {
             this.groundLayer.removeChild(layer)
             layer.destroy({children: true})
         }
@@ -317,8 +318,16 @@ const gpuRenderer = {
     },
     // What the Canvas 2D draw puts on each cell (Grid.drawHexagons / drawFogOfWar's choice): {i, j, c (centre), kind:
     // 'neutral' / 'owned' (in the grout, its tile), 'unknown' (a fog tile, no grout) or 'fog' (fogged), source (its canvas)}.
+    // TASK-2015: seaCells: the flooded ones among them, what of the sea is drawn over their stone (drawSeaTile; syncSea):
+    // {i, j, c, place: 0..8, depth, lighter, mist: the fog's mist, -1 in view}.
     groundCells(board) {
-        const L = atmosphericLighting, T = L.TILE, cells = [], fogCells = []
+        const L = atmosphericLighting, T = L.TILE, cells = [], fogCells = [], seaCells = []
+        let look = null // (a dry board never asks)
+        const sea = (i, j, cell, c, mist) => {
+            if (!L.seaShown(board, cell)) return
+            const {depth, lighter} = (look ||= floodLook()).cells[i][j]
+            seaCells.push({i, j, c, place: L.seaPlace(i, j), depth, lighter, mist})
+        }
         const concept = L.cellsReady(), level = concept ? T.cells.levels[T.cells.levels.length - 1] : undefined
         const neutral = this.keptSources('neutral'), fog = this.keptSources('fog'), owned = this.keptSources('owned')
         const fogSource = hexagon => {
@@ -331,10 +340,13 @@ const gpuRenderer = {
                 if (cell.building.isMapEdge) continue
                 const observed = board.observedHexagon(cell)
                 if (isFogOfWar && !board.fogOfWar[i][j] && !observed) {
-                    fogCells.push({i, j, c: cell.hexagon.calcPos(), kind: 'fog', source: fogSource(cell.hexagon)})
+                    const c = cell.hexagon.calcPos()
+                    fogCells.push({i, j, c, kind: 'fog', source: fogSource(cell.hexagon)})
+                    sea(i, j, cell, c, L.fogIndex(cell.hexagon))
                     continue
                 }
                 const hexagon = observed || cell.hexagon, c = hexagon.calcPos()
+                sea(i, j, cell, c, hexagon.unknown ? L.fogIndex(hexagon) : -1)
                 if (hexagon.unknown)
                     fogCells.push({i, j, c, kind: 'unknown', source: fogSource(hexagon)})
                 else if (hexagon.playerColor === 0) {
@@ -346,7 +358,7 @@ const gpuRenderer = {
                     cells.push({i, j, c, kind: 'owned', source: this.keptSource(owned, fill + index, () => L.ownedTile(index, fill))})
                 }
             }
-        return {cells, fogCells}
+        return {cells, fogCells, seaCells}
     },
     // The frame's cells (groundCells, once a frame: the cut and the GPU draw the same), keys of the grout's and the fog's cell
     // sets (FNV of their coordinates) and of their textures (the source canvases' numbers too).
@@ -357,7 +369,7 @@ const gpuRenderer = {
         if (g.cellsFrame === frame && frame !== undefined && g.cellsBoard === board) return g
         g.cellsFrame = frame
         g.cellsBoard = board
-        const {cells, fogCells} = this.groundCells(board)
+        const {cells, fogCells, seaCells} = this.groundCells(board)
         const key = (list, sources) => {
             let h = 0x811c9dc5
             for (const c of list) {
@@ -371,11 +383,15 @@ const gpuRenderer = {
         }
         g.cells = cells
         g.fogCells = fogCells
+        g.seaCells = seaCells
         g.groutKey = key(cells, false)
         g.fogKey = key(fogCells, false)
         g.tilesKey = key(cells, true) + '|' + key(fogCells, true)
         // TASK-1752: the stone cells (the light's clip, clipLight).
         g.stoneKey = key(cells.filter(c => c.kind === 'neutral'), false)
+        // (a sea tile's place is its cell's)
+        g.seaKey = seaCells.length + ':' + seaCells.reduce((h, c) => Math.imul(Math.imul(Math.imul(h ^ c.i, 16777619) ^ c.j, 16777619) ^
+            (c.depth << 6 | c.lighter | c.mist + 1 << 8), 16777619), 0x811c9dc5)
         this.groundWork.cells = cells.length + fogCells.length
         return g
     },
@@ -405,6 +421,7 @@ const gpuRenderer = {
             this.buildGround(g, g.fog, g.fogCells, true, used)
             this.releaseTextures(used)
         }
+        this.syncSea(g)
         const k = this.farAmount(), scale = canvas.scale
         // TASK-1751: the light (the sun texture and the lamps' sprites composited, syncLight).
         const light = this.syncLight(g, board)
@@ -425,7 +442,167 @@ const gpuRenderer = {
                 u.uShrink = 1 - T.trim.far.shrink * k
                 u.uFar = T.trim.far.alpha * k
             }
+        for (const layer of [g.sea, g.fogSea])
+            for (const {shader: {uniforms: u}} of layer.children) {
+                if (light) Object.assign(u, {uLightMap: light.map, uLightGain: light.gain, uLightRect: light.rect})
+                u.uLightOn = light && layer === g.sea ? 1 : 0
+                u.uScale = scale
+            }
     },
+    // TASK-2015: THE SEA ON THE GPU. A flooded cell stays in the ground's meshes, as Canvas 2D keeps it in the grout; over them lies a
+    // mesh of the sea's hexagons (TILE.sea.radius), over the fog's one of the fogged ones: atmosphericLighting.drawSeaTile's tile, blend,
+    // darkening and mist worked out at each pixel (SEA_FRAGMENT), so a draw call each however many kinds of cells there are.
+    // Their two textures: the 27 tiles at the largest level (a row a depth, mipmapped as the ground's), made at the first sea cell,
+    // and the fog's mists, at the first fogged one; kept from board to board (an online game has a new one every turn) until one
+    // without sea.
+    seaTextures: null,
+    syncSea(g) {
+        if (g.seaBuilt === g.seaKey) return
+        g.seaBuilt = g.seaKey
+        ++this.groundWork.rebuilds
+        for (const layer of [g.sea, g.fogSea])
+            for (const child of layer.removeChildren()) child.destroy()
+        if (!g.seaCells.length || this.seaTextures?.radius !== basis.r) this.dropSeaTextures()
+        for (const layer of [g.sea, g.fogSea]) {
+            const list = g.seaCells.filter(c => c.mist >= 0 === (layer === g.fogSea))
+            if (!list.length) continue
+            layer.addChild(this.seaMesh(list, layer === g.fogSea))
+            ++this.groundWork.meshes
+        }
+    },
+    // One texture of count canvases (make(n): a raster with its hexagon's centre cx, cy), columns a row, a clear margin between them
+    // for the mipmaps: {texture, at: each one's centre in it, scale: its pixels per world unit}.
+    seaSheet(count, columns, make) {
+        const surface = document.createElement('canvas'), at = []
+        let g, step, scale
+        for (let n = 0; n < count; ++n) {
+            const tile = make(n), x = n % columns, y = Math.floor(n / columns)
+            if (!g) {
+                step = tile.width + 48
+                scale = tile.rasterScale
+                surface.width = columns * step
+                surface.height = Math.ceil(count / columns) * step
+                g = surface.getContext('2d')
+            }
+            g.drawImage(tile, x * step + 24, y * step + 24)
+            at.push([x * step + 24 + tile.cx, y * step + 24 + tile.cy])
+        }
+        ++this.groundWork.uploads
+        return {count, at, scale, width: surface.width, height: surface.height,
+            texture: new PIXI.Texture(new PIXI.BaseTexture(surface, {mipmap: PIXI.MIPMAP_MODES.ON, scaleMode: PIXI.SCALE_MODES.LINEAR}))}
+    },
+    dropSeaTextures() {
+        this.seaTextures?.tiles.texture.destroy(true)
+        this.seaTextures?.mist?.texture.destroy(true)
+        this.seaTextures = null
+    },
+    seaMesh(list, fogged) {
+        const L = atmosphericLighting, {sea: S, cells: {levels}} = L.TILE, sheets = this.seaTextures ||= {radius: basis.r}
+        // (a tile's hexagon cut a little wider than it is drawn: its edge is the shader's)
+        const tiles = sheets.tiles ||= this.seaSheet(27, 9, n => L.seaTexture(n, levels[levels.length - 1], 1.05 * basis.r))
+        const count = L.neutralCount()
+        if (fogged && sheets.mist?.count !== count) {
+            sheets.mist?.texture.destroy(true)
+            sheets.mist = this.seaSheet(count, 3, n => L.seaMist(n))
+        }
+        const mist = fogged ? sheets.mist : null, rgb = css => css.map(v => v / 255)
+        const geometry = this.hexagonGeometry(list, {
+            aTile: [2, c => tiles.at[c.depth * 9 + c.place]],
+            aMist: [2, c => mist ? mist.at[c.mist] : [0, 0]],
+            // (its sides from the lower right on; the shader's edges, like aOpen's, from the top)
+            aLighter: [1, c => [(c.lighter << 2 | c.lighter >> 4) & 63]],
+            aColor: [3, c => rgb(S.blend.colors[c.depth])]
+        })
+        return new PIXI.Mesh(geometry, PIXI.Shader.from(this.SEA_VERTEX, this.SEA_FRAGMENT, {
+            uTiles: tiles.texture, uTilesSize: [tiles.width, tiles.height, tiles.scale], uLodBias: this.GROUND_LOD_BIAS,
+            uMist: mist ? mist.texture : PIXI.Texture.EMPTY, uMistSize: mist ? [mist.width, mist.height, mist.scale] : [1, 1, 1],
+            uRadius: S.radius * basis.r, uCellRadius: basis.r, uScale: canvas.scale, uBlend: [S.blend.from, S.blend.reach, S.blend.alpha],
+            uFog: fogged ? [...rgb(L.FOG.sea.color.split(',')), L.FOG.sea.alpha] : [0, 0, 0, 0],
+            uLightMap: PIXI.Texture.WHITE, uLightGain: PIXI.Texture.EMPTY, uLightRect: [0, 0, 1, 1], uLightOn: 0}))
+    },
+    SEA_VERTEX: `
+        precision highp float;
+        attribute vec2 aCorner;
+        attribute vec2 aPush;
+        attribute vec2 aCenter;
+        attribute float aOpen;
+        attribute vec2 aTile;
+        attribute vec2 aMist;
+        attribute float aLighter;
+        attribute vec3 aColor;
+        uniform mat3 projectionMatrix;
+        uniform mat3 translationMatrix;
+        uniform float uRadius;
+        uniform float uScale;
+        varying vec2 vOffset;
+        varying vec2 vWorld;
+        varying float vOpen;
+        varying vec2 vTile;
+        varying vec2 vMist;
+        varying float vLighter;
+        varying vec3 vColor;
+        void main() {
+            vec2 d = aCorner * uRadius + aPush * (2.0 / uScale);
+            gl_Position = vec4((projectionMatrix * translationMatrix * vec3(aCenter + d, 1.0)).xy, 0.0, 1.0);
+            vOffset = d;
+            vWorld = aCenter + d;
+            vOpen = aOpen;
+            vTile = aTile;
+            vMist = aMist;
+            vLighter = aLighter;
+            vColor = aColor;
+        }`,
+    SEA_FRAGMENT: `
+        precision highp float;
+        varying vec2 vOffset;
+        varying vec2 vWorld;
+        varying float vOpen;
+        varying vec2 vTile;
+        varying vec2 vMist;
+        varying float vLighter;
+        varying vec3 vColor;
+        uniform sampler2D uTiles;
+        uniform vec3 uTilesSize;
+        uniform sampler2D uMist;
+        uniform vec3 uMistSize;
+        uniform float uLodBias;
+        uniform float uRadius;
+        uniform float uCellRadius;
+        uniform float uScale;
+        uniform vec3 uBlend;
+        uniform vec4 uFog;
+        uniform sampler2D uLightMap;
+        uniform sampler2D uLightGain;
+        uniform vec4 uLightRect;
+        uniform float uLightOn;
+        const float H = 0.8660254037844386;
+        void main() {
+            vec2 d = vOffset, n = vec2(0.0, -1.0);
+            // Edge by edge from the top, clockwise: cov: the hexagon's cover across an edge with no sea beyond (as the ground's
+            // cover()); keep: what the blend leaves of the tile (atmosphericLighting.seaBlend).
+            float cov = 1.0, keep = 1.0, open = vOpen + 0.5, lighter = vLighter + 0.5;
+            for (int q = 0; q < 6; ++q) {
+                float x = dot(d, n);
+                if (mod(floor(open), 2.0) > 0.5) cov = min(cov, clamp(0.5 - (x - uRadius * H) * uScale, 0.0, 1.0));
+                if (mod(floor(lighter), 2.0) > 0.5) keep *= smoothstep(uBlend.x, uBlend.y, H - x / uCellRadius);
+                open *= 0.5;
+                lighter *= 0.5;
+                n = vec2(0.5 * n.x - H * n.y, H * n.x + 0.5 * n.y);
+            }
+            vec4 t = texture2D(uTiles, (vTile + d * uTilesSize.z) / uTilesSize.xy, uLodBias);
+            vec3 col = mix(t.rgb / max(t.a, 0.0001), vColor, uBlend.z * (1.0 - keep));
+            // In fog: darkened (fogOver), under its mist (seaMist, premultiplied).
+            col = mix(col, uFog.rgb, uFog.a);
+            vec4 mist = texture2D(uMist, (vMist + d * uMistSize.z) / uMistSize.xy, uLodBias);
+            if (uFog.a > 0.0) col = mist.rgb + col * (1.0 - mist.a);
+            // The light, as on the stone (GROUND_FRAGMENT).
+            if (uLightOn > 0.5) {
+                vec2 uv = (vWorld - uLightRect.xy) / uLightRect.zw;
+                col *= texture2D(uLightMap, uv).rgb;
+                col = min(vec3(1.0), col / max(vec3(1.0) - texture2D(uLightGain, uv).rgb, vec3(0.0001)));
+            }
+            gl_FragColor = vec4(col * cov, cov);
+        }`,
     // The tile edge's width in raster pixels of the raster the Canvas 2D draw takes at the zoom (tileEdge).
     TILE_EDGE_TEXELS: 1.2,
     // Device pixels the Canvas 2D draw's tile edge spans at scale: TILE_EDGE_TEXELS pixels of the raster it draws (a concept
@@ -2464,7 +2641,7 @@ const gpuRenderer = {
         if (clip.meshKey !== g.stoneKey) {
             clip.meshKey = g.stoneKey
             for (const m of [clip.mapMesh, clip.gainMesh]) if (m) m.destroy()
-            const geometry = this.stoneGeometry(g)
+            const geometry = this.hexagonGeometry(g.cells.filter(c => c.kind === 'neutral'))
             const make = mode => new PIXI.Mesh(geometry, PIXI.Shader.from(this.STONE_VERTEX, this.STONE_FRAGMENT, {uLightMap: light.map,
                 uLightGain: light.gain, uLightRect: light.rect, uScale: light.scale, uRadius: basis.r, uMode: mode}))
             clip.mapMesh = clip.mapScene.addChild(make(0))
@@ -2477,25 +2654,29 @@ const gpuRenderer = {
         ++this.lightWork.clips
         return clip
     },
-    // The stone cells' hexagons (radius r) with skirts of two light pixels on their open edges (no stone cell across).
-    stoneGeometry(g) {
+    // The hexagons of cells ({i, j, c}), with skirts of two pixels on their open edges (none of cells across); extra: more
+    // attributes by name: [size, its values for a cell].
+    hexagonGeometry(cells, extra = {}) {
         const h = Math.sqrt(3) / 2, corners = [[-0.5, -h], [0.5, -h], [1, 0], [0.5, h], [-0.5, h], [-1, 0]]
         const normals = [[0, -1], [h, -0.5], [h, 0.5], [0, 1], [-h, 0.5], [-h, -0.5]]
-        const stone = g.cells.filter(c => c.kind === 'neutral'), set = new Set(stone.map(c => c.i + ',' + c.j))
+        const set = new Set(cells.map(c => c.i + ',' + c.j))
         const across = (c, q) => {
             const o = c.i & 1
             return [[c.i, c.j - 1], [c.i + 1, c.j - 1 + o], [c.i + 1, c.j + o], [c.i, c.j + 1], [c.i - 1, c.j + o], [c.i - 1, c.j - 1 + o]][q]
         }
         const corner = [], push = [], centre = [], open = [], index = []
+        const more = Object.entries(extra).map(([name, [size, of]]) => ({name, size, of, now: null, values: []}))
         let bits = 0
         const vertex = (c, q, nx, ny) => {
             corner.push(corners[q][0], corners[q][1])
             push.push(nx, ny)
             centre.push(c.c.x, c.c.y)
             open.push(bits)
+            for (const {values, now} of more) values.push(...now)
             return open.length - 1
         }
-        for (const c of stone) {
+        for (const c of cells) {
+            for (const attribute of more) attribute.now = attribute.of(c)
             const o = [0, 1, 2, 3, 4, 5].map(q => !set.has(across(c, q).join(',')))
             bits = o.reduce((b, x, q) => b + (x ? 1 << q : 0), 0)
             const v = open.length
@@ -2508,12 +2689,14 @@ const gpuRenderer = {
                 if (o[q1]) index.push(v + q1, b, vertex(c, q1, ...normals[q1]))
             }
         }
-        return new PIXI.Geometry()
+        const geometry = new PIXI.Geometry()
             .addAttribute('aCorner', new Float32Array(corner), 2)
             .addAttribute('aPush', new Float32Array(push), 2)
             .addAttribute('aCenter', new Float32Array(centre), 2)
             .addAttribute('aOpen', new Float32Array(open), 1)
             .addIndex(open.length > 65535 ? new Uint32Array(index) : new Uint16Array(index))
+        for (const {name, size, values} of more) geometry.addAttribute(name, new Float32Array(values), size)
+        return geometry
     },
     STONE_VERTEX: `
         precision highp float;

@@ -1712,12 +1712,20 @@ const atmosphericLighting = {
     // floodLook() for the cells of one pass: asked at its first sea cell (Grid.drawHexagons clears it), so a dry board never asks.
     seaLook: null,
     seaTiles: null,
+    // A sea tile's picture among its depth's 9 by the cell's place (3 x 3 of them, seamless): axial coordinates, as in floodLook.
+    seaPlace(x, y) {
+        return x % 3 * 3 + ((y - (x >> 1)) % 3 + 3) % 3
+    },
+    // The raster of sea tile index (depth * 9 + place) at level, cut to the hexagon of radius (board units).
+    seaTexture(index, level, radius) {
+        const {cx, cy, rx, hy} = this.TILE.sea
+        return this.textureTile(seaPictures.images[`sea/sea-${String(index).padStart(2, '0')}@${level}x`], [cx, cy, rx, hy], level, radius)
+    },
     // fogged (TASK-2014): the tile and its blend darkened (fogOver), under the cell's mist.
     drawSeaTile(ctx, hexagon, fogged = false) {
         const S = this.TILE.sea, {x, y} = hexagon.coord, r = basis.r
         const {depth, lighter} = (this.seaLook ||= floodLook()).cells[x][y]
-        // The picture by the cell's place (3 x 3 of them, seamless): axial coordinates, as in floodLook.
-        const index = depth * 9 + x % 3 * 3 + ((y - (x >> 1)) % 3 + 3) % 3
+        const index = depth * 9 + this.seaPlace(x, y)
         const t = ctx.getTransform(), level = this.textureLevel(S.rx, 2 * r * Math.hypot(t.a, t.b))
         if (this.seaTiles?.radius !== r) this.seaTiles = Object.assign(new Map(), {radius: r})
         const kept = (key, make) => {
@@ -1732,8 +1740,7 @@ const atmosphericLighting = {
                 this.cropOverlays && this.tileBox(tile.width, tile.rasterScale, tile.cx, tile.cy, S.radius * r))
         }
         const seen = make => fogged ? this.fogOver(make()) : make(), veil = fogged ? '~' : ''
-        draw(kept(index + '@' + level + veil, () => seen(() => this.textureTile(seaPictures.images[`sea/sea-${String(index).padStart(2, '0')}@${level}x`],
-            [S.cx, S.cy, S.rx, S.hy], level, S.radius * r))))
+        draw(kept(index + '@' + level + veil, () => seen(() => this.seaTexture(index, level, S.radius * r))))
         if (lighter) draw(kept(`blend ${depth} ${lighter}${veil}`, () => seen(() => this.seaBlend(depth, lighter))))
         if (!fogged) return
         const mist = this.fogIndex(hexagon)
