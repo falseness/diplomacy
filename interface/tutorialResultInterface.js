@@ -50,11 +50,7 @@ class TutorialResultInterface {
         // With the ready lines the ribbon sits higher, but low enough on wide short screens that the medallion's top
         // (14.85 u above the ribbon's centre) stays on screen.
         const cy = this.ready ? Math.max(HEIGHT * 0.32, 15.6 * u) : HEIGHT * 0.44, height = 7.5 * u, width = Math.min(56 * u, WIDTH - 14 * u)
-        this.ribbon = {x: WIDTH / 2 - width / 2, y: cy - height / 2, width, height, cy, bow: 1.6 * u}
-        this.tails = [-1, 1].map(side => {
-            const inner = side < 0 ? this.ribbon.x + 2 * u : this.ribbon.x + width - 2 * u
-            return {side, inner, outer: inner + side * 9 * u, y: this.ribbon.y + 1.6 * u, height, notch: 2.4 * u}
-        })
+        this.placeRibbon(cy, width, height)
         const r = 4.6 * u
         this.medallion = {x: WIDTH / 2, y: this.ribbon.y - 1.2 * u - r, radius: r}
         this.badge = {x: WIDTH / 2 + 0.75 * r, y: this.medallion.y + 0.7 * r, radius: 1.4 * u}
@@ -63,7 +59,6 @@ class TutorialResultInterface {
             for (const k of [1, 2])
                 this.stars.push({x: WIDTH / 2 + side * (r + 1.6 * u + k * 2.4 * u), y: this.medallion.y + 0.8 * u * k,
                     radius: (1.3 - 0.25 * k) * u})
-        this.titleFont = 4.6 * f
         this.subtitle = {x: WIDTH / 2, y: this.ribbon.y + height + 2.6 * u, fontSize: 1.9 * f}
         const buttons = this.buttons, bw = 17 * u, bh = 4.6 * u, gap = 1.4 * u
         // The ready lines: the gold heading 1.8 u below the subtitle block (which ends 4.4 u below the ribbon), then
@@ -93,6 +88,16 @@ class TutorialResultInterface {
         }
         const top = this.medallion.y - r - 0.7 * u
         this.panel = new Rect(left, top, right - left, by + bh - top)
+    }
+    // The ribbon around the height cy, its tails and its title's font.
+    placeRibbon(cy, width, height) {
+        const u = hubUnit()
+        this.ribbon = {x: WIDTH / 2 - width / 2, y: cy - height / 2, width, height, cy, bow: 1.6 * u}
+        this.tails = [-1, 1].map(side => {
+            const inner = side < 0 ? this.ribbon.x + 2 * u : this.ribbon.x + width - 2 * u
+            return {side, inner, outer: inner + side * 9 * u, y: this.ribbon.y + 1.6 * u, height, notch: 2.4 * u}
+        })
+        this.titleFont = 4.6 * u * hubFontScale()
     }
     // The share of a label's font (px) that fits it in width (at most 1).
     labelFit(label, width, px, weight = 800) {
@@ -162,6 +167,9 @@ class TutorialResultInterface {
             ctx.fillText(line.text, line.x, line.y)
         }
         ctx.restore()
+        this.drawButtons(ctx)
+    }
+    drawButtons(ctx) {
         const family = Text.titleFamily
         Text.titleFamily = MENU_TITLE_FONT_FAMILY
         try {

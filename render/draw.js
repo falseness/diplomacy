@@ -2181,6 +2181,10 @@ function drawInterfaceTo(interfaceCtx) {
         interfaceCtx.fillText(labels[outcome] || outcome, WIDTH / 2, HEIGHT * 0.37)
         interfaceCtx.restore()
     }
+    if (typeof coopFallenInterface !== 'undefined') {
+        coopFallenInterface.update()
+        coopFallenInterface.draw(interfaceCtx)
+    }
     onlineResult?.draw(interfaceCtx)
     errorWindow.draw(interfaceCtx)
     interfaceCtx.restore()

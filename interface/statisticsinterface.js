@@ -786,7 +786,7 @@ class OnlineResultInterface {
 // TASK-1891: the AI win offer prompt of an online co-op game (onlineAiWin, options/onlineLogic.js): a box at the top
 // centre with AI_WIN_OFFER_TEXT, 'Accept' (game:aiWinAccept {gameID, round}) and 'Decline' (hidden until the next
 // offer). It takes only clicks inside its box: the board, the HUD and the turn stay playable while it is shown. Hidden
-// under the (i) panel, the 'your turn' card and the game-over screen.
+// under the (i) panel, the 'your turn' card, the game-over screen and the 'You have fallen' screen.
 const AI_WIN_OFFER_TEXT = 'Simple AI finishes this game by win, do you accept the win?'
 const AI_WIN_OFFER_LOOK = {fill: '#ffffff', stroke: '#1f2a44', text: '#1f1f1f', muted: '#555555', error: '#b00020'}
 class AiWinOfferInterface {
@@ -811,7 +811,8 @@ class AiWinOfferInterface {
     }
     get visible() {
         return this.offeredRound !== null && !statisticsInterface.visible && !nextTurnPauseInterface.visible &&
-            !(typeof onlineResultInterface !== 'undefined' && onlineResultInterface.visible)
+            !(typeof onlineResultInterface !== 'undefined' && onlineResultInterface.visible) &&
+            !(typeof coopFallenInterface !== 'undefined' && coopFallenInterface.visible)
     }
     // Lays the box out for the current screen and state (every drawn frame; a new round starts 'idle').
     layout() {

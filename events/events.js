@@ -573,6 +573,7 @@ class Events {
             (gameSettings.tutorial && tutorialResultInterface.click(pos)) ||
             (gameSettings.tutorial && tutorialPauseInterface.click(pos)) ||
             (typeof onlineResultInterface !== 'undefined' && onlineResultInterface.click(pos)) ||
+            (typeof coopFallenInterface !== 'undefined' && coopFallenInterface.click(pos)) ||
             (typeof aiWinOfferInterface !== 'undefined' && aiWinOfferInterface.click(pos)) ||
             dismissNextTurnPause(this.interface.nextTurnPause) ||
             undoButton.click(pos) || backToMenuButton.click(pos) || 

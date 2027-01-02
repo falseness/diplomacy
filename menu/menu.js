@@ -4148,6 +4148,7 @@ class Menu {
         GameManager.clearWaitingMode()
 
         nextTurnPauseInterface.backToMenu()
+        if (typeof coopFallenInterface !== 'undefined') coopFallenInterface.reset()
         // A lobby game lives on the server, not in a save slot.
         if (!lobbyGame) saveManager.save() //some bugs or not
 

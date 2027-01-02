@@ -1,7 +1,7 @@
 {
   "format": 1,
   "algorithm": "sha256(path NUL bytes NUL ...)",
-  "rulesVersion": "2c7f495ca9e9ecb4c45981140389c70ef837283b1afb21035f7450b2f5505dd8",
+  "rulesVersion": "91b78bbeeac686ec2fe2f318559dd040d57a626622a717a88748cc6e04cc439a",
   "scripts": [
     {
       "path": "options/assert.js",
@@ -150,8 +150,8 @@
     },
     {
       "path": "render/draw.js",
-      "sha256": "9738c73d76cdb7473a27e9f5caa7e56a36085ace289882ddd8e34837f8c84d32",
-      "bytes": 116974
+      "sha256": "af0e1c51d85ef54e0dc3da9b231095c90070122ed886b4a7023c85e7f0ab3ef8",
+      "bytes": 117118
     },
     {
       "path": "interface/entityinterface.js",
@@ -170,8 +170,8 @@
     },
     {
       "path": "interface/statisticsinterface.js",
-      "sha256": "b8c33011903c6744fb57c322193cadc3f7625714c5e4d67e79767f2e697fe3a5",
-      "bytes": 43928
+      "sha256": "5641fef4929931fe409770b5e436b457609dca4cd82ce48bb8c7c8a71639cd36",
+      "bytes": 44050
     },
     {
       "path": "interface/nextTurnPause.js",
@@ -280,8 +280,8 @@
     },
     {
       "path": "events/events.js",
-      "sha256": "940c7bad2fc10d4bb989e674568fa1545d8a3c4d2f4786e22c1c8ceda42afbc4",
-      "bytes": 31037
+      "sha256": "e3ab4f32100cecb7091c4d0027b5515d0ac283f1988fce3c499b9ab259754387",
+      "bytes": 31131
     },
     {
       "path": "options/onlineHubRows.js",
@@ -300,8 +300,8 @@
     },
     {
       "path": "menu/menu.js",
-      "sha256": "b378ef67b96c9da3a54fc07b977e49d347a72380b24fd83824b073aca75b3f12",
-      "bytes": 212485
+      "sha256": "40c07594b2133cf6e4b75b238e169329b27426648f046b8cb5635fea86c983cb",
+      "bytes": 212569
     },
     {
       "path": "sprites/hexagon.js",

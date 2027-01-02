@@ -1139,6 +1139,9 @@ const onlineAiWinDeclined = new Map()
 // The open online game is over on the last board the server sent (set by SetupServerCommunicationLogic): the game-over
 // screen (interface/statisticsinterface.js OnlineResultInterface) waits for it, not for a local end not yet committed.
 let onlineGameOver = null
+// This seat of the open online co-op game has lost everything on the last board the server sent and the game goes on for its
+// allies (TASK-1993, set by SetupServerCommunicationLogic): interface/coopFallenInterface.js. Not for a kicked or forfeited seat.
+let onlineSeatFallen = null
 // The open online game's round order as the last accepted board carries it (turnOrder, protocol doc 4.2; set by
 // SetupServerCommunicationLogic), [] without one: preTurnOrder (interface/nextTurnPause.js).
 let onlineTurnOrder = null
@@ -1163,6 +1166,13 @@ function onlineBoardFinished(board) {
     if (board.hiddenInfo) return !!board.status?.ended
     if (board.gameSettings?.coop) return board.gameSettings.coop.result != null
     return board.players.slice(1).filter(player => player?.towns?.length || player?.units?.length).length < 2
+}
+
+// The seat has no town and no unit on a server board (packed, as received): a partial board's status says so.
+function onlineBoardSeatLost(board, seat) {
+    if (board.hiddenInfo) return !!board.status?.lostPlayers?.includes(seat)
+    const player = board.players[seat]
+    return !!player && !player.towns?.length && !player.units?.length
 }
 
 // The loaded online board's game is over: the server's status on a partial board, else the co-op result or fewer
@@ -1209,6 +1219,7 @@ function closeOnlineGameSocket() {
     onlinePause = null
     onlineAiWin = null
     onlineGameOver = null
+    onlineSeatFallen = null
     onlineTurnOrder = null
     onlineSeatNickname = null
     onlineActionStream()?.stop()
@@ -1490,6 +1501,8 @@ function SetupServerCommunicationLogic(gameID) {
     onlineSeatNickname = index => socket === onlineSocket && seatNicknames?.[index] || null
     onlineTurnOrder = () => socket === onlineSocket && acceptedBoard?.turnOrder || []
     onlineGameOver = () => socket === onlineSocket && !kicked && onlineBoardFinished(acceptedBoard)
+    onlineSeatFallen = () => socket === onlineSocket && !failed && !kicked && !forfeited && !!acceptedBoard?.gameSettings?.coop &&
+        gameEvent.waitingMode && onlineBoardSeatLost(acceptedBoard, whooseTurn) && !onlineGameFinished()
     // Freezes the board and shows a panel with the message; returns the panel's button factory.
     const showPanel = (label, message) => {
         freeze()
