@@ -22,6 +22,33 @@ function drawTrainPanelButton(ctx, rect, text, wash) {
     drawTrainPanelText(ctx, text.text, rect.x + rect.width / 2, rect.y + rect.height / 2, text.fontSize * 0.8,
         rect.width * 0.88, ENTITY_PANEL_INK, 'center')
 }
+// TASK-1990: in place of the button of a row that costs `need` more than the gold: a grey dashed pill, 'need 22' and the gold
+// picture after it, centred together and shrunk to fit.
+function drawTrainPanelNeed(ctx, rect, need, fontSize, pending) {
+    ctx.save()
+    roundedRectPath(ctx, rect.x, rect.y, rect.width, rect.height, rect.height / 2)
+    ctx.fillStyle = '#cdbb95'
+    ctx.fill()
+    ctx.strokeStyle = 'rgba(90,62,22,0.45)'
+    ctx.lineWidth = Math.max(1, 0.0022 * HEIGHT)
+    ctx.setLineDash([0.007 * HEIGHT, 0.0055 * HEIGHT])
+    ctx.stroke()
+    ctx.restore()
+    const text = 'need ' + need, font = size => `italic 700 ${size}px ${Text.defaultFamily}`
+    const iconSize = 1.1, iconPlace = 1.3         // of the font size: the picture, and with the gap before it
+    ctx.font = font(fontSize)
+    let width = ctx.measureText(text).width + fontSize * iconPlace
+    const shrink = Math.min(1, rect.width * 0.86 / width)
+    fontSize *= shrink
+    width *= shrink
+    const x = rect.x + (rect.width - width) / 2, y = rect.y + rect.height / 2
+    ctx.font = font(fontSize)
+    ctx.fillStyle = '#a31616'
+    ctx.textAlign = 'left'
+    ctx.textBaseline = 'middle'
+    ctx.fillText(text, x, y)
+    drawTrainPanelIcon(ctx, 'statGold', x + width - fontSize * iconSize / 2, y - fontSize * 0.03, fontSize * iconSize, pending)
+}
 function drawTrainPanelText(ctx, string, x, y, fontSize, maxWidth, color, align) {
     const font = size => `italic 700 ${size}px ${Text.defaultFamily}`
     ctx.font = font(fontSize)
@@ -381,7 +408,8 @@ class BarrackInterface {
             drawTrainPanelText(ctx, String(this.goldText.text), goldX, this.gold.y, this.goldText.fontSize * 0.8,
                 goldWidth, ENTITY_PANEL_INK, 'left')
         for (let i in this.trainInterfaces[this.trainInterfacesTab]) {
-            this.trainInterfaces[this.trainInterfacesTab][i].draw(ctx, this.panelColors.wash, this.iconsPending)
+            this.trainInterfaces[this.trainInterfacesTab][i].draw(ctx, this.panelColors.wash, this.iconsPending,
+                Number(formula?.gold))
         }
     }
     getRenderCacheBounds() {
@@ -443,6 +471,7 @@ class TrainInterface {
         this.image = image
         this.costText = costText
         this.button = button
+        this.offerText = button.textString // 'train' or 'build': the button's text while the row can be bought
 
         this.imageMargin = imageMargin
         this.costTextMargin = costTextMargin
@@ -488,9 +517,17 @@ class TrainInterface {
     get turnsString() {
         return String(production[this.name]?.turns ?? '')
     }
+    // How much more than `gold` the row costs, 0 if it can be bought or is not on offer ('2 / 3', 'choose', no button).
+    // NaN gold: not known (the panel's gold row shows no number).
+    missingGold(gold) {
+        const missing = production[this.name]?.cost - gold
+        return this.canTrain && this.button.textString === this.offerText && missing > 0 ? missing : 0
+    }
     // Picture; cost coin + number (the 'cost: ' prefix replaced by the icon) and hourglass + turns between it and the
     // button, shrunk to fit; the button washed with a gold edge, its original text in ink.
-    draw(ctx, wash, pending) {
+    // A row that costs more than the panel's gold: the cost in red, 'need N' in place of the button (TASK-1990).
+    draw(ctx, wash, pending, gold) {
+        const need = this.missingGold(gold)
         this.image.draw(ctx)
         const cost = String(this.costText.text).replace(/^cost: /, '')
         const turns = this.turnsString
@@ -505,7 +542,7 @@ class TrainInterface {
         drawTrainPanelIcon(ctx, 'statCost', x + size * 0.55, y, size * 1.1, pending)
         x += size * 1.25
         ctx.font = `700 ${size}px ${Text.defaultFamily}`
-        ctx.fillStyle = ENTITY_PANEL_INK
+        ctx.fillStyle = need ? '#b3160c' : ENTITY_PANEL_INK
         ctx.textAlign = 'left'
         ctx.textBaseline = 'middle'
         ctx.fillText(cost, x, y)
@@ -514,7 +551,9 @@ class TrainInterface {
         x += size * 1.15
         ctx.fillStyle = 'rgba(74,46,20,0.8)'
         ctx.fillText(turns, x, y)
-        if (this.canTrain)
+        if (need)
+            drawTrainPanelNeed(ctx, this.button.rect, need, this.button.text.fontSize * 0.8, pending)
+        else if (this.canTrain)
             drawTrainPanelButton(ctx, this.button.rect, this.button.text, wash)
     }
 }

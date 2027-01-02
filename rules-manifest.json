@@ -1,7 +1,7 @@
 {
   "format": 1,
   "algorithm": "sha256(path NUL bytes NUL ...)",
-  "rulesVersion": "d6b870700919c3f0f83b7cd83bef7f0d1f0263e1c6ad00574601461b7c6781b2",
+  "rulesVersion": "bdc3b987c4536bf144f5152a7427f92b67c1eaba80182eb50c44907fcd9f0af5",
   "scripts": [
     {
       "path": "options/assert.js",
@@ -160,8 +160,8 @@
     },
     {
       "path": "interface/barrackinterface.js",
-      "sha256": "07047ba020998b6e7dca8383f6284c6941e24d7c303ca7faafd8e978e5143970",
-      "bytes": 21355
+      "sha256": "a6f95dec022b689e9480a21b022dafa27766a1ab3d75550c21ca920c45f844db",
+      "bytes": 23528
     },
     {
       "path": "interface/towninterface.js",
