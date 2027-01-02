@@ -418,10 +418,13 @@ class AttackFx {
     // After applyCellDiff: an attack in the change (a unit or building that lost hp or was killed) plays its effect. Its
     // attacker is the enemy unit of the change that spent moves nearest the target (unknown: its cell is not in the change,
     // then only the hit plays). A cell counts as seen when it was seen before or after the change. message: the change's
-    // game:diff (its actor: an attack an observation played already is not played again, TASK-1427).
-    remoteAfter(before, message = null, paths = null) {
+    // game:diff (its actor: an attack an observation played already is not played again, TASK-1427). unpaid: the cells of an
+    // army that died unpaid (remoteEffects.unpaidArmy): its units were not hit, and none of them attacked (TASK-1997).
+    remoteAfter(before, message = null, paths = null, unpaid = null) {
         if (!before)
             return []
+        if (unpaid)
+            before = before.filter(cell => !unpaid.has(cellDiffKey(cell.coord)))
         const played = []
         for (const cell of before) {
             const coord = cell.coord

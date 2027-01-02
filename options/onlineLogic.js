@@ -578,7 +578,9 @@ const gameDiffHandler = {
             }
         }
         if (inspectedTown) entityInterface.refreshTown?.(inspectedTown)
-        remoteEffects.play(before, hints)
+        // TASK-1997: another player's army that could not be paid turns to dust where it was seen; it was not hit.
+        const unpaid = remoteEffects.unpaidArmy(before, message)
+        remoteEffects.play(before, hints, unpaid)
         // A unit whose path left the fog has no visible start to match: it slides along the last
         // visible segment, from where it came into view.
         for (const hint of hints) {
@@ -587,9 +589,9 @@ const gameDiffHandler = {
                 moveTween.start(unit, hint.path)
         }
         if (attacks)
-            attackFx.remoteAfter(attacks, message, diff.paths)
+            attackFx.remoteAfter(attacks, message, diff.paths, unpaid)
         if (heals)
-            healFx.remoteAfter(heals)
+            healFx.remoteAfter(heals, unpaid)
         // Waiting views also need pictures of uncommitted co-op actions: a
         // different peer's commit can replace their rule board before this actor ends.
         if (observing || (gameSettings.coop && onlineCommit?.pendingSeats?.includes(message.actorSeat)))
@@ -972,12 +974,41 @@ const remoteEffects = {
                 const cell = grid.arr[record.x][record.y]
                 return {x: record.x, y: record.y, visible: this.visible(record),
                     unit: cell.unit.notEmpty() ? cell.unit : null, unitHp: cell.unit.hp,
+                    unitColour: cell.unit.playerColor, unitPos: cell.unit.pos && {...cell.unit.pos},
                     building: cell.building.notEmpty() ? cell.building : null,
                     buildingHp: cell.building.hp, buildingColour: cell.building.playerColor}
             })
     },
-    // Plays the effects of the change since snapshot before; hints are the diff's path hints.
-    play(before, hints = []) {
+    // TASK-1997: the acting player's units that died in the change because its army was not paid (Player.crisisPenalty):
+    // cell key -> its entry in before; null when that is not what happened. A waiting player is sent the turn start with
+    // the turn's first action, and changedCells are the cells the action itself changed: a unit gone from any other cell
+    // still seen was not moved by it, and nothing but the debt kills units at their own turn start. Then no unit stands
+    // where it stood before; one that is there now was finished in a town at the same turn start (applyCellDiff may have
+    // moved an old unit object there, so a unit's death is read from its cell, not from killed). An ally's sight is
+    // shared: its units' cells may go dark with them.
+    unpaidArmy(before, message) {
+        const slot = message.actorSeat, player = players[slot]
+        if (!player || slot === whooseTurn || !Array.isArray(message.changedCells))
+            return null
+        const gone = new Map()
+        for (const cell of before)
+            if (cell.unit && cell.unitColour === slot && grid.getUnit(cell) !== cell.unit)
+                gone.set(cellDiffKey(cell), cell)
+        const acted = new Set(message.changedCells.map(cellDiffKey)), known = new Map(before.map(cell => [cellDiffKey(cell), cell]))
+        const ally = players[whooseTurn]?.isAlliedWith(player)
+        for (const [key, cell] of gone)
+            if (!cell.visible || !ally && !this.visible(cell))
+                gone.delete(key)
+        if (![...gone.keys()].some(key => !acted.has(key)))
+            return null
+        const stands = unit => {
+            const cell = known.get(cellDiffKey(unit.coord))
+            return !cell || cell.unit === unit
+        }
+        return player.units.some(unit => !unit.killed && stands(unit)) ? null : gone
+    },
+    // Plays the effects of the change since snapshot before; hints are the diff's path hints. unpaid: unpaidArmy's.
+    play(before, hints = [], unpaid = null) {
         const highlighted = new Map()
         const highlight = cell => highlighted.set(cell.x + ',' + cell.y, {x: cell.x, y: cell.y})
         const pathEnds = new Set(hints.map(hint => hint.to && hint.to.x + ',' + hint.to.y))
@@ -988,8 +1019,10 @@ const remoteEffects = {
             const unit = grid.getUnit(coord)
             const building = grid.getBuilding(coord)
             if (cell.unit && cell.unit.killed) {
-                this.sound('death', coord)
-                this.hitFlash(coord)
+                if (!unpaid?.has(cellDiffKey(cell))) {
+                    this.sound('death', coord)
+                    this.hitFlash(coord)
+                }
             }
             else if (cell.unit && unit === cell.unit && unit.hp < cell.unitHp) {
                 this.sound('hit', coord)

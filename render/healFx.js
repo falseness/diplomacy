@@ -36,8 +36,9 @@
 // dead one's picture is not drawn over it, only its dust.
 // TASK-1996: online the server has played the turn start: the units that stood on the board shown before the own turn's board
 // get it (armyBefore / armyAfter, options/onlineLogic.js receiveBoard).
+// TASK-1997: others' armies online: the game:diff of their turn start (remoteAfter's unpaid: remoteEffects.unpaidArmy).
 // API: play(event), draw(ctx, now), isActive(), clear(), now(); the hooks call before(slot) / after(snapshot), healed(player),
-// unpaid(player), endTurn(), setViewer(slot), remoteBefore(records) / remoteAfter(snapshot),
+// unpaid(player), endTurn(), setViewer(slot), remoteBefore(records) / remoteAfter(snapshot, unpaid),
 // armyBefore(slot) / armyAfter(units, slot) and prune().
 // Removing this file and its guarded calls leaves the game as it was.
 class HealFx {
@@ -219,10 +220,21 @@ class HealFx {
         return cells
     }
     // After applyCellDiff: the same unit or building on its cell with more hp, the cell still seen, is a heal event.
-    remoteAfter(before) {
+    // unpaid: the cells whose unit died unpaid (remoteEffects.unpaidArmy): an 'unpaid' effect for each.
+    remoteAfter(before, unpaid = null) {
         if (!before)
             return 0
         let n = 0
+        for (const {x, y, unit, unitColour, unitPos} of unpaid?.values() ?? []) {
+            // (the unit as it stood: its object may be another unit now, and its owner is its cell's, unknown in fog)
+            const coord = {x, y}
+            const entity = Object.create(unit, {coord: {value: coord}, pos: {value: unitPos}, playerColor: {value: unitColour}})
+            const effect = this.play({entity, coord, kind: 'unpaid', sprite: this.imageOf(entity)})
+            if (effect) {
+                effect.other = this.seen(coord)
+                ++n
+            }
+        }
         for (const cell of before) {
             const coord = cell.coord
             if (!this.seen(coord) || grid.arr[coord.x][coord.y].hexagon.unknown)
