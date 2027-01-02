@@ -60,9 +60,10 @@ const FLOOD_BUBBLES = [['bubbles-0', 93, 62], ['bubbles-1', 73, 58], ['bubbles-2
     .map(([name, width, height]) => [name, width / 200, height / 200])
 
 // The answer for the whole board: cells[x][y] is null where the flood shows nothing, else
-//   a sea cell: {depth, lighter, stroke}: depth 0 beside land, 1 two or three steps from it, 2 further out; lighter: bit k set
+//   a sea cell: {depth, lighter, stroke, falls}: depth 0 beside land, 1 two or three steps from it, 2 further out; lighter: bit k set
 //     when over side k is land (depth 0) or a shallower sea cell, towards which the water gets lighter; stroke null or
 //     {name, x, y, width, height}: a picture of sea-art, its centre from the cell's centre and its size in hex radii;
+//     falls (bits, FLOOD_FALLS' order): where its water runs off the map: the left corner, the right one, the bottom side;
 //   a land cell that goes under at this round's end: {waves}: for each side k the picture of surf on it, or null where the
 //     land goes on. 'surf-...' faces the sea, 'edge-...' the map's end; drawn turned by (k - 3) * 60 degrees.
 // shores[x][y]: of a land cell that stays this round, the sides (bits) the sea is over: the quiet shoreline (TASK-2009).
@@ -135,7 +136,9 @@ function makeFloodLook(kinds, columns, rows) {
             const j = beside(i, k)
             if (kinds[j] === FLOOD_LAND || kinds[j] === FLOOD_SEA && depthOf(j) < depth) lighter |= 1 << k
         }
-        show(i, {depth, lighter, stroke: null})
+        const ends = k => [undefined, FLOOD_END].includes(kinds[beside(i, k)])
+        const falls = FLOOD_FALLS.reduce((bits, {sides}, n) => bits | sides.every(ends) << n, 0)
+        show(i, {depth, lighter, stroke: null, falls})
     })
     const strokes = !kinds.includes(FLOOD_SEA) ? [] : floodScatter(kinds, columns, rows, index).filter(({clear}) => clear.every(j => kinds[j] === FLOOD_SEA))
     for (const {i, stroke} of strokes) cells[Math.floor(i / rows)][i % rows].stroke = stroke
@@ -306,6 +309,14 @@ const FLOOD_SURF = {
     'surf-300': [75, 168, 154, 149], 'surf-301': [74, 114, 191, 203], 'surf-310': [76, 168, 168, 134], 'surf-311': [76, 115, 189, 188],
     'surf-400': [79, 168, 168, 161], 'surf-401': [79, 114, 186, 215], 'surf-410': [76, 168, 200, 134], 'surf-411': [85, 115, 193, 188]
 }
+// TASK-2013: the waterfalls of a sea cell at the map's end: the sides that have to face it, and the box of the picture from the cell's
+// centre, in hex radii. Left and right as in the concept (wider than sea-art's fall is). The bottom's is put together from the
+// falling part of it (floodCoastArt.fall). None reaches past mapDepth.bounds.
+const FLOOD_FALLS = [
+    {name: 'fall-left', sides: [2, 3], box: [-1.515, 0, -0.509, 1.454]},
+    {name: 'fall-right', sides: [5, 0], box: [0.509, 0, 1.515, 1.454]},
+    {name: 'fall-bottom', sides: [1], box: [-0.7, 0.84, 0.7, 2.1]}
+]
 // The pictures of the coast: a wave's, turned to its side, and the quiet shoreline of a cell, each made once for a drawn size.
 const floodCoastArt = {
     // Pixels a hex radius: the smallest at least as large as drawn, so that a far board's foam is not sampled with gaps.
@@ -405,9 +416,52 @@ const floodCoastArt = {
         g.drawImage(seaPictures.images['sea-art/' + name], -width / 2, -height / 2, width, height)
         return picture
     },
+    // A waterfall's picture in its box. The bottom's: the file from the end of its bend down, where the water falls straight, and its
+    // mirror image, half of the cell's side each.
+    fall({name, box}, level) {
+        const {g, picture} = this.canvas(box, level), file = seaPictures.images['sea-art/fall'], [x0, y0, x1, y1] = box
+        g.imageSmoothingQuality = 'high'
+        if (name === 'fall-left') g.drawImage(file, x0, y0, x1 - x0, y1 - y0)
+        else if (name === 'fall-right') {
+            g.scale(-1, 1)
+            g.drawImage(file, -x1, y0, x1 - x0, y1 - y0)
+        }
+        else {
+            const {top, left, right} = this.FALL_PART, k = 0.5 / (right - left)
+            for (const side of [1, -1]) {
+                g.save()
+                g.scale(side, 1)
+                g.drawImage(file, 0, top, file.width, file.height - top, -right * k, y0, file.width * k, y1 - y0)
+                g.restore()
+            }
+        }
+        return picture
+    },
+    FALL_PART: {top: 52, left: 22, right: 79}, // the file's pixels
+    // Whether board's sea cell (i, j) in view has its waterfalls drawn (none in fog: TASK-2014).
+    fallsShown(board, i, j) {
+        return (!isFogOfWar || board.fogOfWar[i][j]) && atmosphericLighting.seaShown(board, board.arr[i][j])
+    },
+    // The waterfalls on the slab's sides (MapDepth.renderAtmosphericSides, before the cells, which cover what of them lies behind
+    // them). outside(x0, y0, x1, y1): a world box that is not drawn.
+    drawFalls(ctx, outside) {
+        if (typeof seaPictures === 'undefined' || !seaPictures.ready() || !grid?.arr) return
+        const look = floodLook(), r = basis.r, t = ctx.getTransform(), px = r * Math.hypot(t.a, t.b)
+        look.falling ||= look.cells.flatMap((column, i) => column.flatMap((cell, j) => cell?.falls ? [[i, j, cell.falls]] : []))
+        for (const [i, j, falls] of look.falling) {
+            if (!this.fallsShown(grid, i, j)) continue
+            const c = grid.arr[i][j].hexagon.calcPos()
+            FLOOD_FALLS.forEach((fall, n) => {
+                const [x0, y0, x1, y1] = fall.box
+                if (!(falls >> n & 1) || outside(c.x + x0 * r, c.y + y0 * r, c.x + x1 * r, c.y + y1 * r)) return
+                const {canvas, x, y, width, height} = this.picture(look, fall.name, px, level => this.fall(fall, level))
+                ctx.drawImage(canvas, c.x + x * r, c.y + y * r, width * r, height * r)
+            })
+        }
+    },
     // TASK-2011: what the flood shows on each of board's cells, a number a cell in board order (0: nothing), for the stored board to
-    // compare (Grid.floodStates): equal numbers are drawn alike. shown[number]: {box: how far its waves reach from the cell's centre, in
-    // hex radii, or null; edge: one of them lies past the map's end}. observed(i, j): whether an online observation holds the cell as
+    // compare (Grid.floodStates): equal numbers are drawn alike. shown[number]: {box: how far its waves and waterfalls reach from the cell's
+    // centre, in hex radii, or null; edge: one of them lies past the map's end}. observed(i, j): whether an online observation holds the cell as
     // it was (null: none does). A wave past the map's end is not on a fogged cell: its place is not in a cell's own picture,
     // so its coming and going with the fog has to be seen here, and so has a stroke's, which goes with the fog of every cell it
     // lies on (each has it in its number: no box is needed for it); any other goes with the cell's own fog.
@@ -440,6 +494,7 @@ const floodCoastArt = {
         states = states.slice()
         for (const index of hidden) states[index] = 0
         for (const index of new Set([...gone].flatMap(({over}) => over))) {
+            if (!states[index]) continue
             const left = on.get(index).filter(stroke => !gone.has(stroke)), key = [index, ...left.map(({i}) => i)].join()
             if (!cut.has(key)) cut.set(key, this.number(board, look, Math.floor(index / rows), index % rows, left))
             states[index] = cut.get(key)
@@ -451,7 +506,7 @@ const floodCoastArt = {
         let key
         if (cell && !cell.waves) {
             if (!atmosphericLighting.seaShown(board, board.arr[i][j])) return 0
-            key = cell.depth + ',' + cell.lighter
+            key = cell.depth + ',' + cell.lighter + ',' + cell.falls
             const rows = board.arr[0].length // (a stroke by its cell's place from this one)
             for (const {i: at, stroke: {name, x, y}} of strokes) {
                 const q = Math.floor(at / rows)
@@ -466,9 +521,9 @@ const floodCoastArt = {
         }
         let number = this.numbers.get(key)
         if (number === undefined) {
-            const boxes = cell?.waves ? sides.map(k => this.waveBox(cell.waves[k], k).box) : []
+            const boxes = cell?.waves ? sides.map(k => this.waveBox(cell.waves[k], k).box) : FLOOD_FALLS.filter((_, n) => cell?.falls >> n & 1).map(({box}) => box)
             number = this.shown.push({box: boxes.length ? [0, 1, 2, 3].map(n => Math[n < 2 ? 'min' : 'max'](...boxes.map(box => box[n]))) : null,
-                edge: sides.some(k => cell?.waves[k].startsWith('edge-'))}) - 1
+                edge: !!cell?.falls || sides.some(k => cell?.waves[k].startsWith('edge-'))}) - 1
             this.numbers.set(key, number)
         }
         return number

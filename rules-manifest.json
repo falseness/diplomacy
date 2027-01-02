@@ -1,7 +1,7 @@
 {
   "format": 1,
   "algorithm": "sha256(path NUL bytes NUL ...)",
-  "rulesVersion": "790cb415b7018e77ef3d77832e5ed11a863285b794d2cb7df7a09089c44d4e27",
+  "rulesVersion": "12216e0018ae04092e504a7ef055f23d97fbf2fbd471f875f1033cf0585faf4e",
   "scripts": [
     {
       "path": "options/assert.js",
@@ -265,8 +265,8 @@
     },
     {
       "path": "sprites/border.js",
-      "sha256": "e2f14347483a81809a7537b15686131b84c76cf5c6121f9efed48f2dc51170b2",
-      "bytes": 70262
+      "sha256": "e64ee9a3bc6ef6988e96991f0e14fe655063c596470f80052c6e6f92409097e9",
+      "bytes": 70645
     },
     {
       "path": "events/geteventpos.js",

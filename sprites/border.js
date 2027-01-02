@@ -710,6 +710,10 @@ class MapDepth {
             ctx.closePath()
             ctx.fill()
         }
+        // TASK-2013: the sea's waterfalls over them.
+        if (typeof floodCoastArt !== 'undefined')
+            floodCoastArt.drawFalls(ctx, (x0, y0, x1, y1) => axisAligned && (x1 * t.a + t.e < -1 || x0 * t.a + t.e > ctx.canvas.width + 1 ||
+                y1 * t.d + t.f < -1 || y0 * t.d + t.f > ctx.canvas.height + 1) || this.outsideClipWindow({x: x0, y: y0}, {x: x1, y: y1}))
         ctx.restore()
     }
     // TASK-1633: the underlay worker (this file loaded as a worker: the message handler at its end; TASK-1708: none without
