@@ -82,6 +82,9 @@ const gpuRenderer = {
         // TASK-1761: the slab (its shadow, underlay and sides: syncSlab) under the cells, shown and hidden with them.
         this.slabLayer = new PIXI.Container()
         this.groundLayer.addChild(this.slabLayer)
+        // TASK-2016: the sea's waterfalls over its sides (syncCoast).
+        this.fallsLayer = new PIXI.Container()
+        this.groundLayer.addChild(this.fallsLayer)
         const main = typeof mainCanvas !== 'undefined' ? mainCanvas : null
         if (main && main.parentNode) main.parentNode.insertBefore(view, main)
         else document.body.appendChild(view)
@@ -1658,6 +1661,12 @@ const gpuRenderer = {
             batch.geometryClass = EntityGeometry
             batch.vertexSize = size
             batch.setShaderGenerator({vertex: this.ENTITY_VERTEX, fragment: this.ENTITY_FRAGMENT + (bars ? this.BAR_FRAGMENT : this.IMAGE_MAIN)})
+            // TASK-2016: mipmapped images (the coast's pictures, syncCoast; an atlas page has no mipmaps, so no bias) read as sharp far
+            // out as Canvas 2D's drawImage draws them, as the ground's tiles are.
+            if (!bars) {
+                const generator = batch.shaderGenerator, sample = generator.generateSampleSrc
+                generator.generateSampleSrc = count => sample.call(generator, count).replaceAll('vTextureCoord)', `vTextureCoord, ${this.GROUND_LOD_BIAS.toFixed(1)})`)
+            }
             batch.contextChange()
             renderer.plugins[name] = batch
         }
@@ -2163,14 +2172,16 @@ const gpuRenderer = {
     // Off (retainEntities false): every frame records the passes as before (TASK-1752).
     retainEntities: true,
     retained: null,
-    retainWork: {frames: 0, records: 0, cells: 0, changed: 0, stale: 0, full: 0, bloom: 0, sprites: 0, rasters: 0, released: 0, bars: 0},
-    // The retained layers' world-space containers (made once): buildings (rendered with the frame's into the buildings' texture),
+    retainWork: {frames: 0, records: 0, cells: 0, changed: 0, stale: 0, full: 0, bloom: 0, coast: 0, sprites: 0, rasters: 0, released: 0, bars: 0},
+    // The retained layers' world-space containers (made once): buildings (the coast, then the cells'; rendered with the frame's into
+    // the buildings' texture),
     // bloom, units (the units pass's cells, then the bars', then the town glows') and, over the live parts, texts (placeText).
     retainedLayers() {
         if (this.retainedRoots) return this.retainedRoots
         const R = {buildings: new PIXI.Container(), bloom: new PIXI.Container(), units: new PIXI.Container(), texts: new PIXI.Container(),
+            coast: new PIXI.Container(),
             cells: {buildings: new PIXI.Container(), units: new PIXI.Container(), bars: new PIXI.Container(), glow: new PIXI.Container()}}
-        R.buildings.addChild(R.cells.buildings)
+        R.buildings.addChild(R.coast, R.cells.buildings)
         R.units.addChild(R.cells.units, R.cells.bars, R.cells.glow)
         return this.retainedRoots = R
     },
@@ -2192,7 +2203,7 @@ const gpuRenderer = {
         const key = this.retainedKey(board)
         if (!S || S.board !== board || S.key !== key) {
             if (S) this.dropRetained()
-            S = this.retained = {board, key, cells: new Map(), bloom: null, texts: new Map(), info: new Set(), last: null, range: null, scratch: [], frame: null}
+            S = this.retained = {board, key, cells: new Map(), bloom: null, coast: null, texts: new Map(), info: new Set(), last: null, range: null, scratch: [], frame: null}
         }
         ++RW.frames
         const cam = {a: t.a, b: t.b, c: t.c, d: t.d, e: t.e, f: t.f, lod: !!board.lod}
@@ -2256,6 +2267,7 @@ const gpuRenderer = {
             if (!S.bloom || F.changed || F.full) this.syncBloom(board, cam, rec)
         }
         else if (S.bloom) this.dropRecord(S.bloom), S.bloom = null
+        this.syncCoast(board, cam, rec)
         // Visible: the cells of range, as the passes draw them (a record made this frame was shown by the range before: recordCell;
         // a new range shows and hides the cells it gained and lost).
         const was = S.range
@@ -2307,6 +2319,38 @@ const gpuRenderer = {
         let same = !!B && B.values.length === parts.length
         for (let k = 0; k < parts.length && same; ++k) same = Object.is(B.values[k], parts[k])
         if (!same) this.recordBloom(board, parts, cam, rec)
+    },
+    // TASK-2016: THE FLOOD'S COAST (floodCoastArt: the quiet shoreline, the sea's strokes, the wave, the waterfalls) ON THE GPU. A wave
+    // and a stroke reach over the cells beside their own, whose buildings they would cover as parts of a cell's record. So the whole
+    // board's are one record, recorded again when what the flood shows on a cell changes (Grid.floodStates, by which the Canvas 2D
+    // board follows it too: the round, the sea, fog): the coast under every building, lit with them; the waterfalls in
+    // fallsLayer, over the slab's sides and under the cells. Its pictures are made once for the closest zoom and mipmapped, so no
+    // camera move records it.
+    syncCoast(board, cam, rec) {
+        const S = this.retained, now = board.floodStates(), was = S.coast
+        if (was ? was.states === now || was.states.length === now.length && now.every((number, k) => number === was.states[k]) : !now.some(Boolean)) {
+            if (was) was.states = now
+            return
+        }
+        // (the new sprites before the old ones are dropped: a picture both draw stays on the GPU)
+        const C = S.coast = {states: now, segs: {}, dep: false, cam}, roots = this.retainedLayers()
+        const px = basis.r * this.bakeScale(rec.real.getTransform()) / this.BAKE_FACTOR, segs = {coast: [], falls: []}
+        this.flushVector(rec)
+        const saved = rec.ops
+        rec.own = true
+        try {
+            rec.ops = segs.coast
+            board.drawFloodCoast(rec.context, {i0: 0, i1: board.arr.length, j0: 0, j1: board.arr[0].length}, px)
+            rec.ops = segs.falls
+            floodCoastArt.drawFalls(rec.context, () => false, px)
+        } finally {
+            rec.own = false
+            rec.ops = saved
+        }
+        for (const [seg, parent] of [['coast', roots.coast], ['falls', this.fallsLayer]])
+            if (segs[seg].length) C.segs[seg] = parent.addChild(this.retainedSprites(segs[seg], cam, 0, 0, C, 'buildings'))
+        if (was) this.dropRecord(was)
+        ++this.retainWork.coast
     },
     // Whether c's record (all its cells' parts) was made at a camera other than cam where that matters.
     retainedStale(c, cam) {
@@ -2543,6 +2587,7 @@ const gpuRenderer = {
         if (!S) return
         for (const c of S.cells.values()) this.dropRecord(c)
         if (S.bloom) this.dropRecord(S.bloom)
+        if (S.coast) this.dropRecord(S.coast)
         for (const text of S.texts.values()) this.dropRecord(text)
         this.retained = null
     },
@@ -2590,7 +2635,7 @@ const gpuRenderer = {
     // Whether the retained buildings draw anything this frame.
     retainedBuildings() {
         const roots = this.retainedRoots
-        return !!(roots && this.retained && this.retainEntities && roots.cells.buildings.children.some(b => b.visible))
+        return !!(roots && this.retained && this.retainEntities && (this.retained.coast?.segs.coast || roots.cells.buildings.children.some(b => b.visible)))
     },
     // syncEntities, each recorded frame: the retained layers follow the camera (shown only while retainEntities), the images
     // their sprites draw re-uploaded when their sources were drawn again (contentVersion), the frame's laid sprites counted.
@@ -2605,13 +2650,14 @@ const gpuRenderer = {
             if (!on) continue
             box.transform.setFromMatrix(new PIXI.Matrix(t.a, t.b, t.c, t.d, t.e, t.f))
         }
+        this.fallsLayer.visible = on
         if (!on) return
-        // The bloom's sprites shown when their world box meets the view (the whole board's lamps are recorded: the pass draws
-        // only those within reach of the canvas).
-        const bloom = S.bloom && S.bloom.segs && S.bloom.segs.bloom
-        if (bloom) {
-            const r = this.app.renderer, x0 = -t.e / t.a, y0 = -t.f / t.d, x1 = (r.width - t.e) / t.a, y1 = (r.height - t.f) / t.d
-            for (const sprite of bloom.children) {
+        // The bloom's and the coast's sprites shown when their world box meets the view (the whole board's are recorded: the pass
+        // draws only those within reach of the canvas).
+        const r = this.app.renderer, x0 = -t.e / t.a, y0 = -t.f / t.d, x1 = (r.width - t.e) / t.a, y1 = (r.height - t.f) / t.d
+        for (const all of [S.bloom?.segs?.bloom, S.coast?.segs.coast, S.coast?.segs.falls]) {
+            if (!all) continue
+            for (const sprite of all.children) {
                 const b = sprite.__box
                 sprite.visible = b[2] >= x0 && b[0] <= x1 && b[3] >= y0 && b[1] <= y1
             }

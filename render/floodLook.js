@@ -343,6 +343,7 @@ const floodCoastArt = {
         const left = Math.floor(x0 * level) - 1, top = Math.floor(y0 * level) - 1, canvas = document.createElement('canvas')
         canvas.width = Math.ceil(x1 * level) + 1 - left
         canvas.height = Math.ceil(y1 * level) + 1 - top
+        canvas.__gpuBaked = true // (the GPU renderer uploads it once, mipmapped: TASK-2016)
         const g = canvas.getContext('2d')
         g.setTransform(level, 0, 0, level, -left, -top)
         return {g, picture: {canvas, x: left / level, y: top / level, width: canvas.width / level, height: canvas.height / level}}
@@ -413,6 +414,11 @@ const floodCoastArt = {
         }
         return !dark ? '' : dark === steps.length ? '~' : bits
     },
+    // Device pixels a hex radius where ctx draws now.
+    radiusOn(ctx) {
+        const t = ctx.getTransform()
+        return basis.r * Math.hypot(t.a, t.b)
+    },
     OWN: [[0, 0]],
     // The cells the wave on side k lies on.
     WAVE_STEPS: FLOOD_SIDES.map((side, k) => [[0, 0], FLOOD_SIDES[(k + 5) % 6], side, FLOOD_SIDES[(k + 1) % 6]]),
@@ -475,10 +481,10 @@ const floodCoastArt = {
     },
     FALL_PART: {top: 52, left: 22, right: 79}, // the file's pixels
     // The waterfalls on the slab's sides (MapDepth.renderAtmosphericSides, before the cells, which cover what of them lies behind
-    // them). outside(x0, y0, x1, y1): a world box that is not drawn.
-    drawFalls(ctx, outside) {
+    // them). outside(x0, y0, x1, y1): a world box that is not drawn. px: as in draw.
+    drawFalls(ctx, outside, px = this.radiusOn(ctx)) {
         if (typeof seaPictures === 'undefined' || !seaPictures.ready() || !grid?.arr) return
-        const look = floodLook(), r = basis.r, t = ctx.getTransform(), px = r * Math.hypot(t.a, t.b)
+        const look = floodLook(), r = basis.r
         look.falling ||= look.cells.flatMap((column, i) => column.flatMap((cell, j) => cell?.falls ? [[i, j, cell.falls]] : []))
         for (const [i, j, falls] of look.falling) {
             if (!atmosphericLighting.seaShown(grid, grid.arr[i][j])) continue
@@ -578,8 +584,9 @@ const floodCoastArt = {
     },
     // The coast of board's cells (x, y) from show(x, y), for the sides where the sea itself is shown or the map ends ('edge-', the first
     // flood's: TASK-2010), and the sea's strokes on them: every quiet shoreline, every stroke, then every wave. Dark where it is fogged.
-    draw(ctx, board, range, show) {
-        const look = floodLook(), r = basis.r, t = ctx.getTransform(), px = r * Math.hypot(t.a, t.b), waves = []
+    // px: the pixels a hex radius its pictures are made for (the GPU renderer's serve every zoom).
+    draw(ctx, board, range, show, px = this.radiusOn(ctx)) {
+        const look = floodLook(), r = basis.r, waves = []
         const put = (c, {canvas, x, y, width, height}) => ctx.drawImage(canvas, c.x + x * r, c.y + y * r, width * r, height * r)
         for (let i = range.i0; i < range.i1; ++i)
             for (let j = range.j0; j < range.j1; ++j) {

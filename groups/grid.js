@@ -969,13 +969,13 @@ class Grid extends SpritesGroup {
     }
     // TASK-2009: the breaking wave on the coast that goes under at this round's end and the quiet shoreline on every other
     // (floodCoastArt, render/floodLook.js). A wave reaches over the cells beside its own, so all are drawn at once, before the first
-    // building. In fog it is dark (TASK-2014). The GPU renderer's recording has none yet (TASK-2016).
-    drawFloodCoast(ctx, range) {
-        if (!otherSettings.atmosphericVisuals || this !== grid || typeof seaPictures === 'undefined' || !seaPictures.ready() ||
-                typeof gpuRenderer !== 'undefined' && gpuRenderer.recorder?.context === ctx)
+    // building. In fog it is dark (TASK-2014). The GPU renderer records the whole board's with pictures of its own size px
+    // (gpuRenderer.syncCoast).
+    drawFloodCoast(ctx, range, px) {
+        if (!otherSettings.atmosphericVisuals || this !== grid || typeof seaPictures === 'undefined' || !seaPictures.ready())
             return
         floodCoastArt.draw(ctx, this, range, (i, j) =>
-            !this.observedHexagon(this.arr[i][j]) && !this.observedBuilding(this.arr[i][j]))
+            !this.observedHexagon(this.arr[i][j]) && !this.observedBuilding(this.arr[i][j]), px)
     }
     isCacheableBuilding(building) {
         return building.notEmpty() && !building.isInvisible && !building.isBuildingProduction() &&
