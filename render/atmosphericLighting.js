@@ -260,7 +260,11 @@ const atmosphericLighting = {
         mistAlpha: 0.2,
         shade: [0.86, 1.14],
         density: [0.3, 1.9],
-        wisps: 9
+        wisps: 9,
+        // TASK-2014: what lies on a fogged cell of the sea and its coast: this colour over it (alpha leaves as much of the
+        // water and foam as the tint does of the stone), then, on the sea, the mist, fading out from rim[0] to rim[1] of the
+        // hexagon, so that no edge shows between two sea cells.
+        sea: {color: '8,12,20', alpha: 0.54, mistAlpha: 0.13, rim: [0.1, 0.98]}
     },
     fogVariants: null,
     fogVariantBuilds: 0,
@@ -1708,7 +1712,8 @@ const atmosphericLighting = {
     // floodLook() for the cells of one pass: asked at its first sea cell (Grid.drawHexagons clears it), so a dry board never asks.
     seaLook: null,
     seaTiles: null,
-    drawSeaTile(ctx, hexagon) {
+    // fogged (TASK-2014): the tile and its blend darkened (fogOver), under the cell's mist.
+    drawSeaTile(ctx, hexagon, fogged = false) {
         const S = this.TILE.sea, {x, y} = hexagon.coord, r = basis.r
         const {depth, lighter} = (this.seaLook ||= floodLook()).cells[x][y]
         // The picture by the cell's place (3 x 3 of them, seamless): axial coordinates, as in floodLook.
@@ -1726,9 +1731,47 @@ const atmosphericLighting = {
             this.drawCropped(ctx, tile, c.x - tile.cx * k, c.y - tile.cy * k, tile.width * k,
                 this.cropOverlays && this.tileBox(tile.width, tile.rasterScale, tile.cx, tile.cy, S.radius * r))
         }
-        draw(kept(index + '@' + level, () => this.textureTile(seaPictures.images[`sea/sea-${String(index).padStart(2, '0')}@${level}x`],
-            [S.cx, S.cy, S.rx, S.hy], level, S.radius * r)))
-        if (lighter) draw(kept(`blend ${depth} ${lighter}`, () => this.seaBlend(depth, lighter)))
+        const seen = make => fogged ? this.fogOver(make()) : make(), veil = fogged ? '~' : ''
+        draw(kept(index + '@' + level + veil, () => seen(() => this.textureTile(seaPictures.images[`sea/sea-${String(index).padStart(2, '0')}@${level}x`],
+            [S.cx, S.cy, S.rx, S.hy], level, S.radius * r))))
+        if (lighter) draw(kept(`blend ${depth} ${lighter}${veil}`, () => seen(() => this.seaBlend(depth, lighter))))
+        if (!fogged) return
+        const mist = this.fogIndex(hexagon)
+        draw(kept('mist ' + mist, () => this.seaMist(mist)))
+    },
+    // TASK-2014: what is drawn on target (a canvas: all of it; a context: its path) as seen through the fog, its alpha kept.
+    fogOver(target) {
+        const {color, alpha} = this.FOG.sea, whole = !!target.getContext, g = whole ? target.getContext('2d') : target
+        g.save()
+        if (whole) {
+            g.setTransform(1, 0, 0, 1, 0, 0)
+            g.beginPath()
+            g.rect(0, 0, target.width, target.height)
+        }
+        g.globalCompositeOperation = 'source-atop'
+        g.fillStyle = `rgba(${color},${alpha})`
+        g.fill()
+        g.restore()
+        return target
+    },
+    // The mist over a fogged sea cell, over the sea tile's hexagon: fogVariant's wisps, by the same index (the cell's place).
+    seaMist(index) {
+        const {mistAlpha, rim} = this.FOG.sea, s = this.TILE.rasterScale, half = Math.ceil(basis.r * s) + 2
+        const surface = document.createElement('canvas')
+        surface.width = surface.height = 2 * half
+        const g = surface.getContext('2d'), rand = this.random(0x85ebca6b * (index + 1))
+        rand() // (fogVariant's shade)
+        g.setTransform(s, 0, 0, s, half, half)
+        this.drawWisps(g, rand, mistAlpha)
+        const fade = g.createRadialGradient(0, 0, 0, 0, 0, basis.r * Math.sqrt(3) / 2)
+        for (let n = 0; n <= 8; ++n) {
+            const at = rim[0] + (rim[1] - rim[0]) * n / 8, v = 1 - n / 8
+            fade.addColorStop(at, `rgba(0,0,0,${(v * v * (3 - 2 * v)).toFixed(3)})`)
+        }
+        g.globalCompositeOperation = 'destination-in'
+        g.fillStyle = fade
+        g.fillRect(-2 * basis.r, -2 * basis.r, 4 * basis.r, 4 * basis.r)
+        return Object.assign(surface, {rasterScale: s, cx: half, cy: half})
     },
     // The blend of a sea cell of depth towards its sides lighter (bits), over the sea tile's hexagon.
     seaBlend(depth, lighter) {
@@ -2155,8 +2198,13 @@ const atmosphericLighting = {
         g.fillStyle = `rgb(${this.FOG.tint.map(v => Math.round(v * shade)).join(',')})`
         g.fillRect(-r, -r, 2 * r, 2 * r)
         g.globalCompositeOperation = 'source-over'
-        // Mist: soft elongated wisps, a little lighter than the darkened stone.
-        const density = this.FOG.density[0] + (this.FOG.density[1] - this.FOG.density[0]) * rand()
+        this.drawWisps(g, rand, this.FOG.mistAlpha)
+        ++this.fogVariantBuilds
+        return this.fogVariants[index] = surface
+    },
+    // Mist: soft elongated wisps, a little lighter than the darkened ground.
+    drawWisps(g, rand, mistAlpha) {
+        const r = basis.r, density = this.FOG.density[0] + (this.FOG.density[1] - this.FOG.density[0]) * rand()
         for (let i = 0; i < this.FOG.wisps; i++) {
             const x = (rand() * 2 - 1) * r, y = (rand() * 2 - 1) * r
             const length = (0.5 + 0.7 * rand()) * r, depth = (0.2 + 0.2 * rand()) * r
@@ -2165,7 +2213,7 @@ const atmosphericLighting = {
             g.rotate((rand() - 0.5) * 0.6)
             g.scale(length, depth)
             const wisp = g.createRadialGradient(0, 0, 0, 0, 0, 1)
-            const alpha = this.FOG.mistAlpha * density * (0.5 + 0.5 * rand())
+            const alpha = mistAlpha * density * (0.5 + 0.5 * rand())
             wisp.addColorStop(0, `rgba(${this.FOG.mist},${alpha.toFixed(3)})`)
             wisp.addColorStop(0.5, `rgba(${this.FOG.mist},${(alpha * 0.45).toFixed(3)})`)
             wisp.addColorStop(1, `rgba(${this.FOG.mist},0)`)
@@ -2173,12 +2221,10 @@ const atmosphericLighting = {
             g.fillRect(-1, -1, 2, 2)
             g.restore()
         }
-        ++this.fogVariantBuilds
-        return this.fogVariants[index] = surface
     },
     // Fogged cells (hexagons with coord): one dark grout fill of them all a hair past their edges, so
-    // no seam between them shows what lies under, then each cell's variant. Under an axis-aligned
-    // transform every variant is drawn at the same device size on whole device pixels, so two cells
+    // no seam between them shows what lies under, then each cell's variant, last the sea's tiles (drawSeaTile, TASK-2014).
+    // Under an axis-aligned transform every variant is drawn at the same device size on whole device pixels, so two cells
     // of one variant look exactly alike.
     drawFog(ctx, hexagons) {
         const t = ctx.getTransform(), r = basis.r
@@ -2207,7 +2253,13 @@ const atmosphericLighting = {
         }
         const snap = t.b === 0 && t.c === 0 && t.a > 0 && t.d > 0
         if (snap) ctx.setTransform(1, 0, 0, 1, 0, 0)
+        const sea = []
         for (const hexagon of hexagons) {
+            const cell = typeof grid !== 'undefined' && grid?.arr[hexagon.coord.x]?.[hexagon.coord.y]
+            if (cell && this.seaShown(grid, cell)) {
+                sea.push(hexagon)
+                continue
+            }
             const c = hexagon.calcPos()
             const variant = this.fogVariant(this.fogIndex(hexagon))
             const size = variant.width / this.TILE.rasterScale
@@ -2220,6 +2272,8 @@ const atmosphericLighting = {
             if (x + w < 0 || y + h < 0 || x > ctx.canvas.width || y > ctx.canvas.height) continue
             ctx.drawImage(variant, x, y, w, h)
         }
+        if (snap) ctx.setTransform(t.a, t.b, t.c, t.d, t.e, t.f)
+        for (const hexagon of sea) this.drawSeaTile(ctx, hexagon, true)
         ctx.restore()
     },
     // A soft polished sheen from the upper left, fading out before the far corner.

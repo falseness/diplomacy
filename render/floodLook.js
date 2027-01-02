@@ -393,6 +393,46 @@ const floodCoastArt = {
         }
         return picture
     },
+    // TASK-2014: fog. A cell drawn as fog (in fog of war, or its contents not known yet: Grid.drawFogOfWar, Hexagon.draw) darkens what of
+    // the coast, the strokes and the waterfalls lies on it, whichever cell they belong to, as it does the sea's tile
+    // (atmosphericLighting.FOG.sea). A picture is made with its dark part, so the board draws it once, with no clip.
+    fogged(board, i, j) {
+        const cell = board.arr[i][j], observed = board.observedHexagon(cell)
+        return observed ? !!observed.unknown : isFogOfWar && !board.fogOfWar[i][j] || !!cell.hexagon.unknown
+    },
+    // Which of the cells at steps (axial, from cell (i, j), which is the first) are fogged: '' none, '~' all, else a digit each. Past the
+    // map's end it is as on the cell itself.
+    veil(board, i, j, steps, fogged = this.fogged) {
+        const own = fogged.call(this, board, i, j)
+        let bits = '', dark = 0
+        for (const [q, s] of steps) {
+            const x = i + q, y = j - (i >> 1) + s + (x >> 1), cell = q || s ? board.arr[x]?.[y] : null
+            const there = cell && !cell.building.isMapEdge ? fogged.call(this, board, x, y) : own
+            bits += there ? 1 : 0
+            dark += there
+        }
+        return !dark ? '' : dark === steps.length ? '~' : bits
+    },
+    OWN: [[0, 0]],
+    // The cells the wave on side k lies on.
+    WAVE_STEPS: FLOOD_SIDES.map((side, k) => [[0, 0], FLOOD_SIDES[(k + 5) % 6], side, FLOOD_SIDES[(k + 1) % 6]]),
+    strokeSteps(board, shown) {
+        const rows = board.arr[0].length, axial = i => [Math.floor(i / rows), i % rows - (Math.floor(i / rows) >> 1)], [q, s] = axial(shown.i)
+        return shown.steps ||= shown.over.map(j => axial(j)).map(([a, b]) => [a - q, b - s])
+    },
+    // picture darkened where veil says; (x, y): its origin from the centre of the cell the steps start at, in hex radii.
+    veiled(picture, level, steps, veil, x = 0, y = 0) {
+        if (!veil) return picture
+        const g = picture.canvas.getContext('2d')
+        g.setTransform(level, 0, 0, level, -picture.x * level, -picture.y * level)
+        g.beginPath()
+        if (veil === '~') g.rect(picture.x, picture.y, picture.width, picture.height)
+        else steps.forEach(([q, s], n) => {
+            if (veil[n] === '1') atmosphericLighting.hexagonPath(g, q * 1.5 - x, (s + q / 2) * Math.sqrt(3) - y, 1)
+        })
+        atmosphericLighting.fogOver(g)
+        return picture
+    },
     // Whether the coast of board's cell (i, j) is drawn on its side k: where the sea itself is shown or the map ends ('edge-').
     coastShown(board, look, i, j, k) {
         const names = look.cells[i][j]?.waves
@@ -401,14 +441,10 @@ const floodCoastArt = {
         const [q, s] = FLOOD_SIDES[k], x = i + q, over = board.arr[x]?.[j - (i >> 1) + s + (x >> 1)]
         return !!over && atmosphericLighting.seaShown(board, over)
     },
-    // TASK-2012: whether a stroke is drawn: all the cells it lies on show the sea (and show(i, j), the pass's own rule, holds), so
-    // that none lies half on a cell in fog.
-    strokeShown(board, {over}, show) {
+    // TASK-2012: whether a stroke is drawn: all the cells it lies on show the sea.
+    strokeShown(board, {over}) {
         const rows = board.arr[0].length
-        return over.every(j => {
-            const x = Math.floor(j / rows), y = j % rows
-            return (!show || show(x, y)) && atmosphericLighting.seaShown(board, board.arr[x][y])
-        })
+        return over.every(j => atmosphericLighting.seaShown(board, board.arr[Math.floor(j / rows)][j % rows]))
     },
     stroke(name, width, height, level) {
         const {g, picture} = this.canvas([-width / 2, -height / 2, width / 2, height / 2], level)
@@ -438,10 +474,6 @@ const floodCoastArt = {
         return picture
     },
     FALL_PART: {top: 52, left: 22, right: 79}, // the file's pixels
-    // Whether board's sea cell (i, j) in view has its waterfalls drawn (none in fog: TASK-2014).
-    fallsShown(board, i, j) {
-        return (!isFogOfWar || board.fogOfWar[i][j]) && atmosphericLighting.seaShown(board, board.arr[i][j])
-    },
     // The waterfalls on the slab's sides (MapDepth.renderAtmosphericSides, before the cells, which cover what of them lies behind
     // them). outside(x0, y0, x1, y1): a world box that is not drawn.
     drawFalls(ctx, outside) {
@@ -449,12 +481,13 @@ const floodCoastArt = {
         const look = floodLook(), r = basis.r, t = ctx.getTransform(), px = r * Math.hypot(t.a, t.b)
         look.falling ||= look.cells.flatMap((column, i) => column.flatMap((cell, j) => cell?.falls ? [[i, j, cell.falls]] : []))
         for (const [i, j, falls] of look.falling) {
-            if (!this.fallsShown(grid, i, j)) continue
+            if (!atmosphericLighting.seaShown(grid, grid.arr[i][j])) continue
+            const veil = this.veil(grid, i, j, this.OWN)
             const c = grid.arr[i][j].hexagon.calcPos()
             FLOOD_FALLS.forEach((fall, n) => {
                 const [x0, y0, x1, y1] = fall.box
                 if (!(falls >> n & 1) || outside(c.x + x0 * r, c.y + y0 * r, c.x + x1 * r, c.y + y1 * r)) return
-                const {canvas, x, y, width, height} = this.picture(look, fall.name, px, level => this.fall(fall, level))
+                const {canvas, x, y, width, height} = this.picture(look, fall.name + veil, px, level => this.veiled(this.fall(fall, level), level, this.OWN, veil))
                 ctx.drawImage(canvas, c.x + x * r, c.y + y * r, width * r, height * r)
             })
         }
@@ -462,61 +495,76 @@ const floodCoastArt = {
     // TASK-2011: what the flood shows on each of board's cells, a number a cell in board order (0: nothing), for the stored board to
     // compare (Grid.floodStates): equal numbers are drawn alike. shown[number]: {box: how far its waves and waterfalls reach from the cell's
     // centre, in hex radii, or null; edge: one of them lies past the map's end}. observed(i, j): whether an online observation holds the cell as
-    // it was (null: none does). A wave past the map's end is not on a fogged cell: its place is not in a cell's own picture,
-    // so its coming and going with the fog has to be seen here, and so has a stroke's, which goes with the fog of every cell it
-    // lies on (each has it in its number: no box is needed for it); any other goes with the cell's own fog.
+    // it was (null: none does). Fog (TASK-2014): a wave, a waterfall and a stroke change with the fog of every cell they lie on, so that is
+    // in the numbers of the cells they belong to (a stroke's: every cell it lies on, so no box is needed for it); the sea's tile and the
+    // shoreline go with their own cell's fog, which the stored board compares itself.
     shown: [{box: null, edge: false}],
     numbers: new Map(),
     states(board, observed) {
         const look = floodLook(), rows = board.arr[0].length
-        if (!look.states || look.board !== board || observed) {
-            const states = new Uint32Array(board.arr.length * rows), edges = [], on = new Map() // on: a cell's strokes
-            const strokes = look.strokes.filter(stroke => this.strokeShown(board, stroke))
-            for (const stroke of strokes)
+        if (look.states && look.board === board && !observed) return this.veiledStates(board, look, look)
+        const states = new Uint32Array(board.arr.length * rows), wide = [], on = new Map() // on: a cell's strokes
+        for (const stroke of look.strokes)
+            if (this.strokeShown(board, stroke))
                 for (const index of stroke.over) on.has(index) ? on.get(index).push(stroke) : on.set(index, [stroke])
-            for (let i = 0, index = 0; i < board.arr.length; ++i)
-                for (let j = 0; j < rows; ++j, ++index) {
-                    if (!look.cells[i][j] && !look.shores[i][j] || observed?.(i, j)) continue
-                    states[index] = this.number(board, look, i, j, on.get(index))
-                    if (this.shown[states[index]].edge) edges.push(index)
-                }
-            const all = {states, edges, strokes, on, cut: new Map()}
-            if (observed) return this.hideFogged(board, look, all)
-            Object.assign(look, all, {board})
-        }
-        return this.hideFogged(board, look, look)
+        for (let i = 0, index = 0; i < board.arr.length; ++i)
+            for (let j = 0; j < rows; ++j, ++index) {
+                const cell = look.cells[i][j]
+                if (!cell && !look.shores[i][j] || observed?.(i, j)) continue
+                states[index] = this.number(board, look, i, j, on.get(index))
+                // What lies on other cells too, or past the map's end, with the cells whose fog it shows.
+                if (!states[index] || !cell?.waves && !cell?.falls && !on.has(index)) continue
+                const under = new Set([index, ...(on.get(index) || []).flatMap(({over}) => over)])
+                if (cell.waves)
+                    for (const [q, s] of FLOOD_SIDES) {
+                        const x = i + q, y = j - (i >> 1) + s + (x >> 1)
+                        if (board.arr[x]?.[y]) under.add(x * rows + y)
+                    }
+                wide.push([index, [...under]])
+            }
+        const all = {states, wide, on, dark: new Uint8Array(states.length), veiledStates: states} // (no fog yet)
+        if (observed) return this.veiledStates(board, look, all, true)
+        return this.veiledStates(board, look, Object.assign(look, all, {board}))
     },
-    hideFogged(board, look, {states, edges, strokes, on, cut}) {
-        if (!isFogOfWar) return states
-        const rows = board.arr[0].length, fogged = index => !board.fogOfWar[Math.floor(index / rows)][index % rows]
-        const hidden = edges.filter(fogged), gone = new Set(strokes.filter(({over}) => over.some(fogged)))
-        if (!hidden.length && !gone.size) return states
-        states = states.slice()
-        for (const index of hidden) states[index] = 0
-        for (const index of new Set([...gone].flatMap(({over}) => over))) {
-            if (!states[index]) continue
-            const left = on.get(index).filter(stroke => !gone.has(stroke)), key = [index, ...left.map(({i}) => i)].join()
-            if (!cut.has(key)) cut.set(key, this.number(board, look, Math.floor(index / rows), index % rows, left))
-            states[index] = cut.get(key)
+    // The states with the board's fog now: all.dark the fog they were last worked out for (the same array while it is the same).
+    veiledStates(board, look, all, observed = false) {
+        const rows = board.arr[0].length, fog = isFogOfWar ? board.fogOfWar : null
+        const was = all.dark
+        let dark = was
+        for (let i = 0, index = 0; i < board.arr.length; ++i) {
+            const column = board.arr[i], row = fog && fog[i]
+            for (let j = 0; j < rows; ++j, ++index) {
+                // (fogged() in place: asked several times a frame; only a board with hidden information has unknown cells)
+                const there = (observed ? this.fogged(board, i, j) : row && !row[j] || hiddenInfo && column[j].hexagon.unknown) ? 1 : 0
+                if (there === dark[index]) continue
+                if (dark === was) dark = dark.slice()
+                dark[index] = there
+            }
         }
-        return states
+        if (dark === was) return all.veiledStates
+        const states = all.veiledStates.slice(), fogged = (_, i, j) => !!dark[i * rows + j]
+        for (const [index, under] of all.wide)
+            if (under.some(j => dark[j] !== was[j]))
+                states[index] = this.number(board, look, Math.floor(index / rows), index % rows, all.on.get(index), fogged)
+        all.dark = dark
+        return all.veiledStates = states
     },
-    number(board, look, i, j, strokes = []) {
+    number(board, look, i, j, strokes = [], fogged = () => false) {
         const cell = look.cells[i][j], sides = []
         let key
         if (cell && !cell.waves) {
             if (!atmosphericLighting.seaShown(board, board.arr[i][j])) return 0
-            key = cell.depth + ',' + cell.lighter + ',' + cell.falls
+            key = cell.depth + ',' + cell.lighter + ',' + cell.falls + (cell.falls ? this.veil(board, i, j, this.OWN, fogged) : '')
             const rows = board.arr[0].length // (a stroke by its cell's place from this one)
-            for (const {i: at, stroke: {name, x, y}} of strokes) {
-                const q = Math.floor(at / rows)
-                key += ` ${name} ${q - i} ${at % rows - (q >> 1) - j + (i >> 1)} ${x} ${y}`
+            for (const shown of strokes) {
+                const {i: at, stroke: {name, x, y}} = shown, q = Math.floor(at / rows)
+                key += ` ${name} ${q - i} ${at % rows - (q >> 1) - j + (i >> 1)} ${x} ${y} ${this.veil(board, q, at % rows, this.strokeSteps(board, shown), fogged)}`
             }
         }
         else {
             for (let k = 0; k < 6; ++k) if (this.coastShown(board, look, i, j, k)) sides.push(k)
             if (!sides.length) return 0
-            key = sides.map(k => cell ? k + cell.waves[k] : k).join()
+            key = sides.map(k => cell ? k + cell.waves[k] + this.veil(board, i, j, this.WAVE_STEPS[k], fogged) : k).join()
             key = (cell ? 'waves ' : 'shore ') + key
         }
         let number = this.numbers.get(key)
@@ -529,7 +577,7 @@ const floodCoastArt = {
         return number
     },
     // The coast of board's cells (x, y) from show(x, y), for the sides where the sea itself is shown or the map ends ('edge-', the first
-    // flood's: TASK-2010), and the sea's strokes on them: every quiet shoreline, every stroke, then every wave.
+    // flood's: TASK-2010), and the sea's strokes on them: every quiet shoreline, every stroke, then every wave. Dark where it is fogged.
     draw(ctx, board, range, show) {
         const look = floodLook(), r = basis.r, t = ctx.getTransform(), px = r * Math.hypot(t.a, t.b), waves = []
         const put = (c, {canvas, x, y, width, height}) => ctx.drawImage(canvas, c.x + x * r, c.y + y * r, width * r, height * r)
@@ -541,18 +589,23 @@ const floodCoastArt = {
                 let sides = 0
                 for (let k = 0; k < 6; ++k) {
                     if (!this.coastShown(board, look, i, j, k)) continue
-                    if (names) waves.push([c, names[k], k])
+                    if (names) waves.push([c, names[k], k, this.veil(board, i, j, this.WAVE_STEPS[k])])
                     else sides |= 1 << k
                 }
-                if (sides) put(c, this.picture(look, 'shore-' + sides, px, level => this.shore(sides, level)))
+                if (!sides) continue
+                const veil = this.veil(board, i, j, this.OWN)
+                put(c, this.picture(look, 'shore-' + sides + veil, px, level => this.veiled(this.shore(sides, level), level, this.OWN, veil)))
             }
         for (const shown of look.strokes) {
             const rows = board.arr[0].length, {i, over, stroke: {name, x, y, width, height}} = shown
             const inRange = over.some(j => j >= range.i0 * rows && j < range.i1 * rows && j % rows >= range.j0 && j % rows < range.j1)
-            if (!inRange || !this.strokeShown(board, shown, show)) continue
+            if (!inRange || !this.strokeShown(board, shown)) continue
+            const steps = this.strokeSteps(board, shown), veil = this.veil(board, Math.floor(i / rows), i % rows, steps)
             const c = board.arr[Math.floor(i / rows)][i % rows].hexagon.calcPos()
-            put({x: c.x + x * r, y: c.y + y * r}, this.picture(look, name, px, level => this.stroke(name, width, height, level)))
+            put({x: c.x + x * r, y: c.y + y * r}, this.picture(look, name + veil + (veil.length > 1 ? '/' + i : ''), px,
+                level => this.veiled(this.stroke(name, width, height, level), level, steps, veil, x, y)))
         }
-        for (const [c, name, k] of waves) put(c, this.picture(look, name + '/' + k, px, level => this.wave(name, k, level)))
+        for (const [c, name, k, veil] of waves)
+            put(c, this.picture(look, name + '/' + k + veil, px, level => this.veiled(this.wave(name, k, level), level, this.WAVE_STEPS[k], veil)))
     }
 }

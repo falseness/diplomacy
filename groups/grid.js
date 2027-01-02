@@ -887,7 +887,7 @@ class Grid extends SpritesGroup {
     // The GPU renderer records each cell's part on its own (gpuRenderer.recordCell).
     drawOtherCell(ctx, i, j, buildings, units, bars) {
         if (isFogOfWar && !this.fogOfWar[i][j]) {
-            if (buildings && this.spriteInPatchCells(this.arr[i][j].building))
+            if (buildings && this.spriteInPatchCells(this.arr[i][j].building) && !this.iconlessSea(ctx, this.arr[i][j]))
                 this.drawFogLandmark(ctx, this.arr[i][j].building)
             if (units && this.fogPortalPreview(this.arr[i][j]))
                 this.arr[i][j].building.drawNextProduction(ctx)
@@ -936,7 +936,7 @@ class Grid extends SpritesGroup {
         else if (building.isDemonPortal)
             building.drawNextProduction(ctx)
     }
-    // TASK-2008: a sea cell in view whose ground is drawn as the sea (atmosphericLighting.drawTile) has no icon. The GPU renderer's
+    // TASK-2008: a sea cell whose ground is drawn as the sea (atmosphericLighting.drawTile, in fog drawFog) has no icon. The GPU renderer's
     // ground is still the old one (TASK-2015), so its recorded cells keep it.
     iconlessSea(ctx, cell) {
         return cell.building instanceof Sea && atmosphericLighting.seaShown(this, cell) &&
@@ -970,12 +970,12 @@ class Grid extends SpritesGroup {
     }
     // TASK-2009: the breaking wave on the coast that goes under at this round's end and the quiet shoreline on every other
     // (floodCoastArt, render/floodLook.js). A wave reaches over the cells beside its own, so all are drawn at once, before the first
-    // building. Cells in fog have none yet (TASK-2014), nor has the GPU renderer's recording (TASK-2016).
+    // building. In fog it is dark (TASK-2014). The GPU renderer's recording has none yet (TASK-2016).
     drawFloodCoast(ctx, range) {
         if (!otherSettings.atmosphericVisuals || this !== grid || typeof seaPictures === 'undefined' || !seaPictures.ready() ||
                 typeof gpuRenderer !== 'undefined' && gpuRenderer.recorder?.context === ctx)
             return
-        floodCoastArt.draw(ctx, this, range, (i, j) => (!isFogOfWar || this.fogOfWar[i][j]) &&
+        floodCoastArt.draw(ctx, this, range, (i, j) =>
             !this.observedHexagon(this.arr[i][j]) && !this.observedBuilding(this.arr[i][j]))
     }
     isCacheableBuilding(building) {
@@ -1036,7 +1036,7 @@ class Grid extends SpritesGroup {
         for (let i = i0; i < i1; ++i) {
             for (let j = range.j0; j < range.j1; ++j) {
                 if (isFogOfWar && !this.fogOfWar[i][j]) {
-                    if (this.spriteInPatchCells(this.arr[i][j].building))
+                    if (this.spriteInPatchCells(this.arr[i][j].building) && !this.iconlessSea(ctx, this.arr[i][j]))
                         this.drawFogLandmark(ctx, this.arr[i][j].building)
                     continue
                 }
@@ -1224,6 +1224,7 @@ class Grid extends SpritesGroup {
     drawFogOfWar(ctx) {
         const range = this.drawRange(ctx, false, true)
         const fogged = []
+        atmosphericLighting.seaLook = null // (as in drawHexagons)
         for (let i = range.i0; i < Math.min(range.i1, this.fogOfWar.length); ++i) {
             for (let j = range.j0; j < Math.min(range.j1, this.fogOfWar[i].length); ++j) {
                 if (this.arr[i][j].building.isMapEdge)
