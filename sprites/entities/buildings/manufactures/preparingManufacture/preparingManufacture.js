@@ -56,6 +56,12 @@ class PreparingManufacture extends Manufacture {
 
         return true
     }
+    // prepare(what) refuses, and only for the price
+    isTooExpensive(what) {
+        if (this.player.economyEnabled === false) return false
+        if (production[what].production.isUnitProduction() && this.isPreparingUnit) return false
+        return this.gold < production[what].cost
+    }
 	get info() {
         let building = super.info
         if (this.isPreparingUnit) {

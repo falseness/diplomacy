@@ -438,6 +438,9 @@ class Town extends PreparingManufacture {
 
         return true
     }
+    isTooExpensive(what) {
+        return !this.isBadlyDamaged && super.isTooExpensive(what)
+    }
     buildingPreparingLogic() {
         if (this.player.economyEnabled === false) return false
         for (let i = 0; i < this.buildingProduction.length; ++i) {
@@ -501,5 +504,7 @@ function prepareEvent(product) {
         building.select(false)
         return
     }
+    // TASK-1989: what costs too much leaves the panel open, as it is.
+    if (building.isTooExpensive(product)) return
     gameEvent.removeSelection()
 }

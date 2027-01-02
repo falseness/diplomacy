@@ -1,7 +1,7 @@
 {
   "format": 1,
   "algorithm": "sha256(path NUL bytes NUL ...)",
-  "rulesVersion": "bbd6f90c4ed156f604c68ffdfedc2c5414ae13abc0a06348476f2fbded89b5e1",
+  "rulesVersion": "d6b870700919c3f0f83b7cd83bef7f0d1f0263e1c6ad00574601461b7c6781b2",
   "scripts": [
     {
       "path": "options/assert.js",
@@ -460,8 +460,8 @@
     },
     {
       "path": "sprites/entities/buildings/manufactures/preparingManufacture/preparingManufacture.js",
-      "sha256": "66a542270a4616d860dbabedccd7ad500a5514afde1dcc78da28ac4933f665dc",
-      "bytes": 2938
+      "sha256": "342b2f47440578d87bbdc54f8ade61794f1f1bac7fb90eb54d5f91193461877d",
+      "bytes": 3233
     },
     {
       "path": "sprites/entities/buildings/manufactures/preparingManufacture/barrack.js",
@@ -470,8 +470,8 @@
     },
     {
       "path": "sprites/entities/buildings/manufactures/preparingManufacture/town.js",
-      "sha256": "893fcc36fad48ed64504eb985f397792e7af81ef6d6f06ac4ea51faab162529e",
-      "bytes": 16241
+      "sha256": "bc67e42f435f6e0cbcdb4ff02d3314e18a2125739da2c090dd0b25eff2e58431",
+      "bytes": 16460
     },
     {
       "path": "ai/demon-config.js",
